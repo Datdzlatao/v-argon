@@ -1068,7 +1068,7 @@ class FarmRepository(
         staffId: String = "",
         name: String,
         role: String,
-        penId: String,
+        penId: String?,
         thangBytes: ByteArray,
         traiBytes: ByteArray? = null,
         phaiBytes: ByteArray? = null
@@ -1076,7 +1076,7 @@ class FarmRepository(
         val cleanId = staffId.trim()
         val cleanName = name.trim()
         val cleanRole = role.trim().ifBlank { "Kỹ thuật viên" }
-        val cleanPen = penId.ifBlank { "123" }
+        val cleanPen = penId?.trim()?.takeIf { it.isNotBlank() }
 
         val cThang = compressFaceJpeg(thangBytes)
         val cTrai = traiBytes?.let { compressFaceJpeg(it) }
@@ -1089,12 +1089,13 @@ class FarmRepository(
             (maxNum + 1).toString()
         }
         try {
-            supabase.upsert("staff", "id", mapOf(
+            val staffPayload = mutableMapOf<String, Any?>(
                 "id" to resolvedId,
                 "name" to cleanName,
                 "role" to cleanRole,
                 "pen_id" to cleanPen
-            ))
+            )
+            supabase.upsert("staff", "id", staffPayload)
         } catch (e: Exception) {
             Log.w("FarmRepository", "Supabase staff upsert warning: ${e.message}")
         }
@@ -1141,7 +1142,7 @@ class FarmRepository(
             val idBody = resolvedId.toRequestBody("text/plain".toMediaTypeOrNull())
             val nameBody = cleanName.toRequestBody("text/plain".toMediaTypeOrNull())
             val roleBody = cleanRole.toRequestBody("text/plain".toMediaTypeOrNull())
-            val penBody = cleanPen.toRequestBody("text/plain".toMediaTypeOrNull())
+            val penBody = (cleanPen ?: "").toRequestBody("text/plain".toMediaTypeOrNull())
             val p1 = MultipartBody.Part.createFormData("file_thang", "thang.jpg", cThang.toRequestBody("image/jpeg".toMediaTypeOrNull()))
             val p2 = cTrai?.let { MultipartBody.Part.createFormData("file_nghieng_trai", "trai.jpg", it.toRequestBody("image/jpeg".toMediaTypeOrNull())) }
             val p3 = cPhai?.let { MultipartBody.Part.createFormData("file_nghieng_phai", "phai.jpg", it.toRequestBody("image/jpeg".toMediaTypeOrNull())) }

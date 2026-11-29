@@ -454,6 +454,44 @@ export async function checkInStaff(payload: {
   return res.json();
 }
 
+/**
+ * Đọc duy nhất ID số lớn nhất từ bảng `staff` (không đọc toàn bộ bảng) và trả về ID số tiếp theo.
+ */
+export async function getNextStaffNumericId(): Promise<string> {
+  try {
+    const res = await fetch(`${BACKEND_URL}/api/staff/next-id`, { cache: 'no-store' });
+    if (res.ok) {
+      const json = await res.json().catch(() => ({}));
+      const nextId = String(json?.next_id || '').trim();
+      if (/^\d+$/.test(nextId)) return nextId;
+    }
+  } catch {
+    // fallback xuống Supabase
+  }
+
+  try {
+    const { data: maxId, error } = await supabase.rpc('get_max_staff_numeric_id');
+    if (!error && maxId !== null && maxId !== undefined) {
+      return String(Number(maxId) + 1);
+    }
+  } catch {
+    // fallback 1 dòng mới nhất nếu RPC chưa được tạo trên DB
+  }
+
+  try {
+    const { data } = await supabase
+      .from('staff')
+      .select('id')
+      .order('created_at', { ascending: false })
+      .limit(1);
+    const raw = String(data?.[0]?.id || '').trim();
+    const currentMax = /^\d+$/.test(raw) ? Number(raw) : 0;
+    return String(currentMax + 1);
+  } catch {
+    return '1';
+  }
+}
+
 export async function enrollStaffFace(opts: {
   staffId?: string;
   staffName: string;
@@ -464,8 +502,10 @@ export async function enrollStaffFace(opts: {
   filePhai?: File | null;
 }): Promise<any> {
   const formData = new FormData();
-  if (opts.staffId && opts.staffId.trim()) {
-    formData.append('staff_id', opts.staffId.trim().toUpperCase());
+  const rawId = (opts.staffId || '').trim();
+  const cleanId = /^\d+$/.test(rawId) ? rawId : '';
+  if (cleanId) {
+    formData.append('staff_id', cleanId);
   }
   formData.append('staff_name', opts.staffName.trim());
   formData.append('role', opts.role || 'Kỹ thuật viên');
@@ -494,14 +534,9 @@ export async function enrollStaffFace(opts: {
   }
 
   // Fallback gọi trực tiếp Tailscale Face AI Engine (:10000/api/v1/faces/enroll)
-  let resolvedId = (opts.staffId || '').trim().toUpperCase();
+  let resolvedId = cleanId;
   if (!resolvedId) {
-    const { data: rows } = await supabase.from('staff').select('id');
-    const maxNum = (rows || []).reduce((m: number, r: any) => {
-      const n = /^\d+$/.test(String(r.id || '').trim()) ? Number(r.id) : 0;
-      return Math.max(m, n);
-    }, 0);
-    resolvedId = String(maxNum + 1);
+    resolvedId = await getNextStaffNumericId();
   }
   await supabase.from('staff').upsert({
     id: resolvedId,

@@ -357,16 +357,16 @@ export default function MessengerChatBubble({
   };
 
   return (
-    <div className="fixed bottom-6 right-6 z-50">
+    <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50 flex flex-col items-end">
       {/* Expanding Messenger Window */}
       {isOpen && (
-        <div className="w-[360px] sm:w-[380px] h-[520px] bg-fb-card rounded-2xl shadow-fb-popover border border-fb-divider flex flex-col overflow-hidden mb-3 animate-in fade-in slide-in-from-bottom-5 duration-200">
+        <div className="w-[calc(100vw-2rem)] sm:w-[380px] h-[min(520px,calc(100dvh-7rem))] bg-fb-card rounded-2xl shadow-fb-popover border border-fb-divider flex flex-col overflow-hidden mb-3 animate-in fade-in slide-in-from-bottom-5 duration-200">
           {/* Messenger Header */}
-          <div className="p-3 bg-gradient-to-r from-emerald-600 to-teal-600 text-white flex items-center justify-between shadow">
+          <div className="p-3 bg-gradient-to-r from-emerald-600 to-teal-600 text-white flex items-center justify-between shadow shrink-0">
             <div className="flex items-center gap-2.5">
               <div className="relative">
-                <div className="w-9 h-9 rounded-full bg-white/20 flex items-center justify-center font-bold text-lg">
-                  🤖
+                <div className="w-9 h-9 rounded-full bg-white/20 flex items-center justify-center">
+                  <Bot className="w-5 h-5 text-white" />
                 </div>
                 <span className="w-2.5 h-2.5 bg-emerald-300 rounded-full absolute bottom-0 right-0 ring-2 ring-emerald-700" />
               </div>
@@ -381,20 +381,14 @@ export default function MessengerChatBubble({
               </div>
             </div>
 
-            <div className="flex items-center gap-1">
-              <button
-                onClick={onToggle}
-                className="w-7 h-7 rounded-full hover:bg-white/20 flex items-center justify-center text-white/90 transition cursor-pointer"
-              >
-                <Minus className="w-4 h-4" />
-              </button>
-              <button
-                onClick={onToggle}
-                className="w-7 h-7 rounded-full hover:bg-white/20 flex items-center justify-center text-white/90 transition cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={onToggle}
+              aria-label="Đóng hộp thoại Trợ Lý Nông Trại"
+              className="w-8 h-8 rounded-full hover:bg-white/20 flex items-center justify-center text-white/90 transition cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
 
           {/* Messages Area */}
@@ -408,8 +402,8 @@ export default function MessengerChatBubble({
                   className={`flex items-end gap-2 ${isUser ? 'justify-end' : 'justify-start'}`}
                 >
                   {!isUser && (
-                    <div className="w-7 h-7 rounded-full bg-emerald-600 text-white flex items-center justify-center text-xs shrink-0 mb-0.5">
-                      🤖
+                    <div className="w-7 h-7 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0 mb-0.5">
+                      <Bot className="w-4 h-4" />
                     </div>
                   )}
 
@@ -475,12 +469,12 @@ export default function MessengerChatBubble({
           </div>
 
           {/* Quick Suggestion Chips */}
-          <div className="px-3 py-2 bg-fb-card border-t border-fb-divider overflow-x-auto scrollbar-none flex gap-1.5">
+          <div className="px-3 py-2 bg-fb-card border-t border-fb-divider overflow-x-auto scrollbar-none flex gap-1.5 shrink-0">
             {quickQuestions.map((q, idx) => (
               <button
                 key={idx}
                 onClick={() => handleSend(q)}
-                className="shrink-0 text-[11px] font-medium bg-fb-bg hover:bg-emerald-50 hover:text-emerald-700 text-fb-text px-2.5 py-1 rounded-full border border-fb-divider transition"
+                className="shrink-0 text-[11px] font-medium bg-fb-bg hover:bg-emerald-50 hover:text-emerald-700 text-fb-text px-2.5 py-1 rounded-full border border-fb-divider transition cursor-pointer"
               >
                 {q}
               </button>

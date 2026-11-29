@@ -1023,6 +1023,15 @@ async def list_staff_api(pen_id: Optional[str] = Query(None, description="Lọc 
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/api/staff/next-id", tags=["Staff & Face Attendance"])
+async def get_next_staff_id_api():
+    """Lấy mã nhân viên tự tăng chỉ gồm số (lớn hơn số lớn nhất hiện có trong DB)."""
+    try:
+        return {"next_id": staff_repo.get_next_staff_id()}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.post("/api/staff", tags=["Staff & Face Attendance"])
 async def create_staff_api(payload: StaffCreate):
     """Tạo mới hồ sơ nhân sự trang trại."""

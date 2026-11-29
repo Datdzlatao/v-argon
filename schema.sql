@@ -186,6 +186,16 @@ CREATE TABLE IF NOT EXISTS public.staff (
 
 ALTER TABLE IF EXISTS public.staff ADD COLUMN IF NOT EXISTS daily_wage BIGINT DEFAULT 300000;
 
+CREATE OR REPLACE FUNCTION public.get_max_staff_numeric_id()
+RETURNS BIGINT
+LANGUAGE sql
+STABLE
+AS $$
+    SELECT COALESCE(MAX(id::BIGINT), 0)
+    FROM public.staff
+    WHERE id ~ '^[0-9]+$';
+$$;
+
 CREATE TABLE IF NOT EXISTS public.staff_attendance (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     staff_id TEXT REFERENCES public.staff(id) ON DELETE CASCADE,

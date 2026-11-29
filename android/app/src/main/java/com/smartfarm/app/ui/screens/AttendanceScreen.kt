@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.smartfarm.app.data.models.AttendanceRecord
+import com.smartfarm.app.data.models.Pen
 import com.smartfarm.app.data.models.Staff
 import com.smartfarm.app.data.remote.ApiConfig
 import com.smartfarm.app.ui.components.WebSocketStreamPlayer
@@ -40,6 +42,8 @@ fun AttendanceScreen(
 ) {
     val staffList by viewModel.staffList.collectAsState()
     val attendanceHistory by viewModel.attendanceHistory.collectAsState()
+    val pens by viewModel.pens.collectAsState()
+    val currentPenId by viewModel.currentPenId.collectAsState()
     val isFaceCamActive by viewModel.isFaceCameraActive.collectAsState()
     val faceTelemetry by viewModel.faceCameraTelemetry.collectAsState()
 
@@ -183,17 +187,21 @@ fun AttendanceScreen(
             }
 
             else -> {
-                val filteredStaff = remember(staffList, searchQuery) {
+                val filteredStaff = remember(staffList, pens, searchQuery) {
                     if (searchQuery.isBlank()) staffList
-                    else staffList.filter {
-                        it.name.contains(searchQuery, ignoreCase = true) ||
-                                it.id.contains(searchQuery, ignoreCase = true) ||
-                                (it.role ?: "").contains(searchQuery, ignoreCase = true)
+                    else staffList.filter { staff ->
+                        val penName = pens.find { it.id == staff.penId }?.name ?: ""
+                        staff.name.contains(searchQuery, ignoreCase = true) ||
+                                staff.id.contains(searchQuery, ignoreCase = true) ||
+                                (staff.role ?: "").contains(searchQuery, ignoreCase = true) ||
+                                (staff.penId ?: "").contains(searchQuery, ignoreCase = true) ||
+                                penName.contains(searchQuery, ignoreCase = true)
                     }
                 }
 
                 StaffListView(
                     staffList = filteredStaff,
+                    pens = pens,
                     searchQuery = searchQuery,
                     onSearchQueryChange = { searchQuery = it }
                 )
@@ -203,9 +211,11 @@ fun AttendanceScreen(
 
     if (showEnrollDialog) {
         EnrollFaceDialog(
+            pens = pens,
+            defaultPenId = currentPenId.takeIf { it.isNotBlank() },
             onDismiss = { showEnrollDialog = false },
-            onEnroll = { id, name, role, b1, b2, b3 ->
-                viewModel.enrollStaffFace(id, name, role, b1, b2, b3)
+            onEnroll = { id, name, role, penId, b1, b2, b3 ->
+                viewModel.enrollStaffFace(id, name, role, penId, b1, b2, b3)
                 showEnrollDialog = false
             }
         )
@@ -455,6 +465,7 @@ fun AttendanceHistoryView(
 @Composable
 fun StaffListView(
     staffList: List<Staff>,
+    pens: List<Pen>,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit
 ) {
@@ -551,13 +562,16 @@ fun StaffListView(
                             )
                         }
 
+                        val penLabel = staff.penId?.takeIf { it.isNotBlank() }?.let { pid ->
+                            pens.find { it.id == pid }?.name ?: pid
+                        } ?: "Toàn bộ"
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = FarmBackgroundLight,
                             border = androidx.compose.foundation.BorderStroke(1.dp, FarmCardBorderLight)
                         ) {
                             Text(
-                                text = "Phụ trách: ${staff.penId ?: "Toàn bộ"}",
+                                text = "Phụ trách: $penLabel",
                                 fontSize = 10.sp,
                                 color = FarmPrimary,
                                 fontWeight = FontWeight.Bold,
@@ -722,16 +736,34 @@ fun FaceScanAndCheckInView(
 
 @Composable
 fun EnrollFaceDialog(
+    pens: List<Pen>,
+    defaultPenId: String?,
     onDismiss: () -> Unit,
-    onEnroll: (String, String, String, ByteArray, ByteArray?, ByteArray?) -> Unit
+    onEnroll: (String, String, String, String?, ByteArray, ByteArray?, ByteArray?) -> Unit
 ) {
     val context = LocalContext.current
     var staffName by remember { mutableStateOf("") }
     var role by remember { mutableStateOf("Kỹ thuật viên") }
+    var selectedPenId by remember {
+        mutableStateOf(
+            defaultPenId?.takeIf { id -> pens.any { it.id == id } } ?: pens.firstOrNull()?.id
+        )
+    }
+    var showPenDropdown by remember { mutableStateOf(false) }
     var uriThang by remember { mutableStateOf<Uri?>(null) }
     var uriTrai by remember { mutableStateOf<Uri?>(null) }
     var uriPhai by remember { mutableStateOf<Uri?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val selectedPenLabel = remember(selectedPenId, pens) {
+        val pid = selectedPenId
+        if (pid.isNullOrBlank()) {
+            "Toàn bộ phân khu"
+        } else {
+            val pen = pens.find { it.id == pid }
+            if (pen != null) "${pen.name} (${pen.id})" else pid
+        }
+    }
 
     val pickThang = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uriThang = it; errorMsg = null }
     val pickTrai = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uriTrai = it }
@@ -750,6 +782,48 @@ fun EnrollFaceDialog(
                 )
                 OutlinedTextField(value = staffName, onValueChange = { staffName = it; errorMsg = null }, label = { Text("Họ và tên") }, singleLine = true)
                 OutlinedTextField(value = role, onValueChange = { role = it }, label = { Text("Chức vụ") }, singleLine = true)
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = selectedPenLabel,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Phân khu phụ trách") },
+                        trailingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = "Chọn phân khu"
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clickable { showPenDropdown = true }
+                    )
+                    DropdownMenu(
+                        expanded = showPenDropdown,
+                        onDismissRequest = { showPenDropdown = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Toàn bộ phân khu (Không giới hạn)", fontSize = 13.sp) },
+                            onClick = {
+                                selectedPenId = null
+                                showPenDropdown = false
+                            }
+                        )
+                        pens.forEach { pen ->
+                            DropdownMenuItem(
+                                text = { Text("${pen.name} (${pen.id})", fontSize = 13.sp) },
+                                onClick = {
+                                    selectedPenId = pen.id
+                                    showPenDropdown = false
+                                }
+                            )
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = { pickThang.launch("image/*") }, modifier = Modifier.weight(1f)) {
                         Text(if (uriThang != null) "✓ Thẳng" else "Ảnh Thẳng", fontSize = 11.sp)
@@ -786,7 +860,7 @@ fun EnrollFaceDialog(
                     }
                     val b2 = try { uriTrai?.let { context.contentResolver.openInputStream(it)?.use { s -> s.readBytes() } } } catch (_: Exception) { null }
                     val b3 = try { uriPhai?.let { context.contentResolver.openInputStream(it)?.use { s -> s.readBytes() } } } catch (_: Exception) { null }
-                    onEnroll("", staffName, role, b1, b2, b3)
+                    onEnroll("", staffName, role, selectedPenId, b1, b2, b3)
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = FarmPrimary)
             ) {

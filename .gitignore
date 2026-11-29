@@ -46,3 +46,5 @@ stop_apis.sh
 stop.sh
 
 
+# Playwright CLI output (may contain credentials)
+.playwright-cli/

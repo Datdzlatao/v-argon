@@ -52,15 +52,6 @@ body {
   animation: pulseGlow 1.5s infinite;
 }
 
-@keyframes floatBounce {
-  0%, 100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-5px);
-  }
-}
-
 .float-bubble {
-  animation: floatBounce 3s ease-in-out infinite;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
 }

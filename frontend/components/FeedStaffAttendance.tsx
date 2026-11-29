@@ -47,7 +47,8 @@ import {
   stopCameraDeviceAPI,
   getCameraLatestTelemetryAPI,
   enrollStaffFace,
-  reloadStaffFacesAPI
+  reloadStaffFacesAPI,
+  getNextStaffNumericId
 } from '../lib/agent-api';
 import WebSocketStreamPlayer from './WebSocketStreamPlayer';
 
@@ -631,8 +632,8 @@ export default function FeedStaffAttendance({
 
   const handleEnrollSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!enrollStaffId || !enrollStaffName) {
-      setEnrollModalMsg({ type: 'error', text: 'Vui lòng điền đủ mã nhân viên và họ tên.' });
+    if (!enrollStaffName.trim()) {
+      setEnrollModalMsg({ type: 'error', text: 'Vui lòng điền họ tên nhân viên.' });
       return;
     }
 
@@ -648,8 +649,12 @@ export default function FeedStaffAttendance({
     setEnrollModalMsg(null);
 
     try {
-      await enrollStaffFace({
-        staffId: enrollStaffId,
+      const resolvedId = /^\d+$/.test(enrollStaffId.trim())
+        ? enrollStaffId.trim()
+        : await getNextStaffNumericId();
+
+      const enrollRes = await enrollStaffFace({
+        staffId: resolvedId,
         staffName: enrollStaffName,
         role: enrollRole,
         penId: enrollPenId || currentPenId || '123',
@@ -657,6 +662,7 @@ export default function FeedStaffAttendance({
         fileNghiengTrai: enrollFileTrai,
         fileNghiengPhai: enrollFilePhai
       });
+      const finalId = String(enrollRes?.staff?.id || resolvedId);
 
       try {
         await reloadStaffFacesAPI();
@@ -664,7 +670,7 @@ export default function FeedStaffAttendance({
 
       setEnrollModalMsg({
         type: 'success',
-        text: `🎉 Đã đăng ký thành công khuôn mặt 3 góc cho ${enrollStaffName} (${enrollStaffId})!`
+        text: `🎉 Đã đăng ký thành công khuôn mặt 3 góc cho ${enrollStaffName} (ID: ${finalId})!`
       });
 
       await fetchInitialData();
@@ -747,9 +753,10 @@ export default function FeedStaffAttendance({
 
           <button
             onClick={() => {
-              setEnrollStaffId(`NV${String(staffList.length + 1).padStart(2, '0')}`);
+              setEnrollStaffId('');
               setEnrollPenId(currentPenId || '123');
               setIsEnrollModalOpen(true);
+              getNextStaffNumericId().then((nextId) => setEnrollStaffId(nextId));
             }}
             className="text-xs px-3.5 py-1.5 rounded-xl font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-sm transition flex items-center gap-1.5 cursor-pointer"
           >
@@ -1496,14 +1503,14 @@ export default function FeedStaffAttendance({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs font-bold text-slate-700 block mb-1">Mã Nhân Viên *</label>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">Mã Nhân Viên (Số tự tăng)</label>
                   <input
                     type="text"
-                    required
+                    inputMode="numeric"
+                    readOnly
                     value={enrollStaffId}
-                    onChange={(e) => setEnrollStaffId(e.target.value.toUpperCase())}
-                    placeholder="VD: NV05"
-                    className="w-full text-xs font-semibold px-3 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none uppercase"
+                    placeholder="Đang đọc ID lớn nhất..."
+                    className="w-full text-xs font-bold px-3 py-2 border border-slate-200 bg-slate-50 text-emerald-700 rounded-xl focus:outline-none"
                   />
                 </div>
                 <div>
@@ -1774,7 +1781,7 @@ export default function FeedStaffAttendance({
                 </button>
                 <button
                   type="submit"
-                  disabled={isEnrolling || !enrollStaffId || !enrollStaffName || !enrollFileThang || !enrollFileTrai || !enrollFilePhai}
+                  disabled={isEnrolling || !enrollStaffName.trim() || !enrollFileThang || !enrollFileTrai || !enrollFilePhai}
                   className="px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-md disabled:opacity-50 disabled:cursor-not-allowed transition flex items-center gap-2 cursor-pointer"
                 >
                   {isEnrolling ? (

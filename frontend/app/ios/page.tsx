@@ -749,8 +749,8 @@ function getOrCreateIosUserId(): string {
         )}
       </header>
 
-      <main className="flex-1 min-w-0 overflow-x-hidden px-4 pt-3 pb-28 space-y-4 max-w-2xl w-full mx-auto">
-        {!isStandalone && (
+      <main className={`flex-1 min-w-0 overflow-x-hidden px-4 pt-3 max-w-2xl w-full mx-auto ${activeTab === 'chat' ? 'pb-24 flex flex-col' : 'pb-28 space-y-4'}`}>
+        {!isStandalone && activeTab !== 'chat' && (
           <div className="bg-white rounded-2xl p-3.5 shadow-sm border border-black/5 flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
               <Share className="w-5 h-5" />
@@ -1105,8 +1105,8 @@ function getOrCreateIosUserId(): string {
         )}
 
         {activeTab === 'chat' && (
-          <div className="flex flex-col space-y-3">
-            <div className="space-y-2.5">
+          <div className="flex flex-col flex-1 justify-between gap-3 min-h-[calc(100dvh-10.5rem)]">
+            <div className="flex-1 overflow-y-auto space-y-2.5 pr-0.5">
               {messages.map((m, idx) => (
                 <div
                   key={idx}

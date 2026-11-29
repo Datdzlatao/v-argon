@@ -99,32 +99,32 @@ export default function Navbar({
           <button
             type="button"
             onClick={() => onModeChange('livestock')}
-            className={`px-3 sm:px-4 py-1.5 rounded-lg flex items-center gap-1.5 font-bold text-xs sm:text-sm whitespace-nowrap transition cursor-pointer ${
+            className={`px-2 sm:px-4 py-1.5 rounded-lg flex items-center gap-1.5 font-bold text-xs sm:text-sm whitespace-nowrap transition cursor-pointer ${
               currentMode === 'livestock'
                 ? 'bg-white text-emerald-800 shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             <PawPrint className="w-4 h-4 shrink-0" />
-            <span>Chăn Nuôi</span>
+            <span className="hidden sm:inline">Chăn Nuôi</span>
           </button>
 
           <button
             type="button"
             onClick={() => onModeChange('cultivation')}
-            className={`px-3 sm:px-4 py-1.5 rounded-lg flex items-center gap-1.5 font-bold text-xs sm:text-sm whitespace-nowrap transition cursor-pointer ${
+            className={`px-2 sm:px-4 py-1.5 rounded-lg flex items-center gap-1.5 font-bold text-xs sm:text-sm whitespace-nowrap transition cursor-pointer ${
               currentMode === 'cultivation'
                 ? 'bg-white text-emerald-800 shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             <Sprout className="w-4 h-4 shrink-0" />
-            <span>Trồng Trọt</span>
+            <span className="hidden sm:inline">Trồng Trọt</span>
           </button>
         </nav>
 
         {/* Right: Status, Pen Selector, Actions */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           {/* Server status pill */}
           <div
             title={wsConnected ? 'Đã kết nối máy chủ trực tiếp theo thời gian thực' : 'Chưa kết nối máy chủ quản lý'}
@@ -169,12 +169,12 @@ export default function Navbar({
           )}
 
           {/* Pen Selector */}
-          <div className="relative hidden lg:flex items-center bg-slate-100 px-2.5 py-1.5 rounded-xl border border-slate-200/80 text-xs max-w-[175px]">
+          <div className="relative hidden lg:flex items-center bg-slate-100 px-2.5 py-1.5 rounded-xl border border-slate-200/80 text-xs max-w-[175px] overflow-hidden">
             <Layers className="w-3.5 h-3.5 text-emerald-700 mr-1.5 shrink-0" />
             <select
               value={currentPenId}
               onChange={(e) => onPenChange(e.target.value)}
-              className="bg-transparent font-semibold text-slate-800 focus:outline-none cursor-pointer truncate pr-1"
+              className="bg-transparent font-semibold text-slate-800 focus:outline-none cursor-pointer truncate min-w-0 w-full pr-1"
               aria-label="Chọn khu vực chuồng trại"
             >
               {pens.map((p) => (

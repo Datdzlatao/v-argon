@@ -52,6 +52,7 @@ fun MainAppScaffold(viewModel: FarmViewModel) {
     val isMuted by viewModel.isMuted.collectAsState()
     val userSession by viewModel.userSession.collectAsState()
     val currentPenId by viewModel.currentPenId.collectAsState()
+    val pens by viewModel.pens.collectAsState()
     var showQrScanner by remember { mutableStateOf(false) }
     val realtimeToast by viewModel.realtimeToast.collectAsState()
 
@@ -164,9 +165,11 @@ fun MainAppScaffold(viewModel: FarmViewModel) {
 
             composable(Screen.ExtendedModules.route) {
                 ExtendedModulesScreen(
+                    pens = pens,
+                    defaultPenId = currentPenId.takeIf { it.isNotBlank() },
                     onBack = { navController.popBackStack() },
-                    onEnrollFace = { name, role, b1, b2, b3 ->
-                        viewModel.enrollStaffFace("", name, role, b1, b2, b3)
+                    onEnrollFace = { name, role, penId, b1, b2, b3 ->
+                        viewModel.enrollStaffFace("", name, role, penId, b1, b2, b3)
                     },
                     onQuickAccessCrop = { cropId, penId ->
                         viewModel.setMode("cultivation")

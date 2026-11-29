@@ -33,6 +33,7 @@ import com.google.gson.JsonParser
 import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
 import com.smartfarm.app.data.models.Crop
+import com.smartfarm.app.data.models.Pen
 import com.smartfarm.app.data.remote.ApiConfig
 import com.smartfarm.app.data.remote.SupabaseRestClient
 import com.smartfarm.app.ui.components.parseCropQrPayload
@@ -106,8 +107,10 @@ data class StaffWageRow(
 
 @Composable
 fun ExtendedModulesScreen(
+    pens: List<Pen> = emptyList(),
+    defaultPenId: String? = null,
     onBack: () -> Unit,
-    onEnrollFace: (String, String, ByteArray, ByteArray?, ByteArray?) -> Unit = { _, _, _, _, _ -> },
+    onEnrollFace: (String, String, String?, ByteArray, ByteArray?, ByteArray?) -> Unit = { _, _, _, _, _, _ -> },
     onQuickAccessCrop: (String, String?) -> Unit = { _, _ -> }
 ) {
     var selectedTab by remember { mutableStateOf(0) }
@@ -988,10 +991,12 @@ fun ExtendedModulesScreen(
 
                 if (showHrEnrollDialog) {
                     EnrollFaceDialog(
+                        pens = pens,
+                        defaultPenId = defaultPenId,
                         onDismiss = { showHrEnrollDialog = false },
-                        onEnroll = { _, name, role, b1, b2, b3 ->
+                        onEnroll = { _, name, role, penId, b1, b2, b3 ->
                             showHrEnrollDialog = false
-                            onEnrollFace(name, role, b1, b2, b3)
+                            onEnrollFace(name, role, penId, b1, b2, b3)
                         }
                     )
                 }

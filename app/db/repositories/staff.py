@@ -115,14 +115,43 @@ class StaffRepository:
                 return s
         return None
 
-    def get_next_staff_id(self) -> str:
-        """Compute next auto-incrementing numeric staff ID as string ('1', '2', ...)."""
+    def get_max_numeric_id(self) -> int:
+        """Query ONLY the maximum numeric staff ID from database without reading the whole table."""
+        # 1. Preferred: Postgres RPC returning scalar MAX(id::BIGINT)
+        try:
+            rpc_res = self.client.rpc("get_max_staff_numeric_id").execute()
+            if rpc_res.data is not None:
+                return int(rpc_res.data)
+        except Exception as e:
+            logger.debug(f"RPC get_max_staff_numeric_id unavailable, trying 1-row query: {e}")
+
+        # 2. Lightweight fallback: read ONLY 1 latest row's `id` column (never full table)
+        try:
+            res = (
+                self.client.table(self._staff_table)
+                .select("id")
+                .order("created_at", desc=True)
+                .limit(1)
+                .execute()
+            )
+            if res.data:
+                raw = str(res.data[0].get("id") or "").strip()
+                if raw.isdigit():
+                    return int(raw)
+        except Exception as e:
+            logger.warning(f"Error querying latest staff id: {e}")
+
+        # 3. In-memory fallback
         max_num = 0
-        for row in self.list_all():
+        for row in _STAFF_FALLBACK:
             raw = str(row.get("id") or "").strip()
             if raw.isdigit():
                 max_num = max(max_num, int(raw))
-        return str(max_num + 1)
+        return max_num
+
+    def get_next_staff_id(self) -> str:
+        """Compute next auto-incrementing numeric-only staff ID as string ('1', '2', ...)."""
+        return str(self.get_max_numeric_id() + 1)
 
     def create_staff(
         self,
@@ -136,7 +165,7 @@ class StaffRepository:
     ) -> dict[str, Any]:
         """Register a new staff member. Auto-generates numeric ID if staff_id is empty."""
         clean_id = (staff_id or "").strip()
-        if not clean_id:
+        if not clean_id or not clean_id.isdigit():
             clean_id = self.get_next_staff_id()
         data = {
             "id": clean_id,

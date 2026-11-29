@@ -435,14 +435,12 @@ export function connectAgentWebSocket(
       ws = new WebSocket(WS_URL);
 
       ws.onopen = () => {
-        console.log('✅ Connected to Smart Farm AI Agent WebSocket');
         onStatusChange('connected');
       };
 
       ws.onmessage = (messageEvent) => {
         try {
           const packet = JSON.parse(messageEvent.data);
-          console.log('⚡ Agent WebSocket Packet:', packet);
           if (packet.event) {
             onEvent(packet.event, packet.data);
           }
@@ -744,6 +742,44 @@ export interface EnrollFaceOptions {
   fileNghiengPhai?: File;
 }
 
+/**
+ * Đọc duy nhất ID số lớn nhất từ bảng `staff` (không đọc toàn bộ bảng) và trả về ID số tiếp theo.
+ */
+export async function getNextStaffNumericId(): Promise<string> {
+  try {
+    const res = await fetch(`${BACKEND_URL}/api/staff/next-id`, { cache: 'no-store' });
+    if (res.ok) {
+      const json = await res.json().catch(() => ({}));
+      const nextId = String(json?.next_id || '').trim();
+      if (/^\d+$/.test(nextId)) return nextId;
+    }
+  } catch {
+    // fallback xuống Supabase
+  }
+
+  try {
+    const { data: maxId, error } = await supabase.rpc('get_max_staff_numeric_id');
+    if (!error && maxId !== null && maxId !== undefined) {
+      return String(Number(maxId) + 1);
+    }
+  } catch {
+    // fallback 1 dòng mới nhất nếu RPC chưa được tạo trên DB
+  }
+
+  try {
+    const { data } = await supabase
+      .from('staff')
+      .select('id')
+      .order('created_at', { ascending: false })
+      .limit(1);
+    const raw = String(data?.[0]?.id || '').trim();
+    const currentMax = /^\d+$/.test(raw) ? Number(raw) : 0;
+    return String(currentMax + 1);
+  } catch {
+    return '1';
+  }
+}
+
 export async function enrollStaffFace(
   staffIdOrOptions: string | EnrollFaceOptions,
   staffName?: string,
@@ -763,7 +799,7 @@ export async function enrollStaffFace(
   let fPhai: File | undefined = fileNghiengPhai;
 
   if (typeof staffIdOrOptions === 'object') {
-    sId = staffIdOrOptions.staffId;
+    sId = staffIdOrOptions.staffId || '';
     sName = staffIdOrOptions.staffName;
     sRole = staffIdOrOptions.role || 'Kỹ thuật viên';
     sPenId = staffIdOrOptions.penId || '123';
@@ -777,7 +813,8 @@ export async function enrollStaffFace(
     fSingle = file;
   }
 
-  const cleanId = (sId || '').trim().toUpperCase();
+  const rawId = (sId || '').trim();
+  const cleanId = /^\d+$/.test(rawId) ? rawId : '';
   const cleanName = sName.trim();
 
   // 1. Gửi sang Backend API để tự tạo ID (nếu trống) & trích xuất embedding khuôn mặt (3 góc eKYC hoặc đơn lẻ)
@@ -820,12 +857,7 @@ export async function enrollStaffFace(
   // Fallback gọi trực tiếp Face AI Engine (:10000/api/v1/faces/enroll) nếu Backend (:8443) không phản hồi
   if (!backendRes) {
     if (!finalId) {
-      const { data: rows } = await supabase.from('staff').select('id');
-      const maxNum = (rows || []).reduce((m: number, r: any) => {
-        const n = /^\d+$/.test(String(r.id || '').trim()) ? Number(r.id) : 0;
-        return Math.max(m, n);
-      }, 0);
-      finalId = String(maxNum + 1);
+      finalId = await getNextStaffNumericId();
     }
     const faceFd = new FormData();
     faceFd.append('student_id', finalId);

@@ -21,6 +21,7 @@ import {
   getStaffAttendanceHistory,
   checkInStaff,
   enrollStaffFace,
+  getNextStaffNumericId,
 } from '../lib/api';
 
 interface IosAttendanceTabProps {
@@ -51,7 +52,14 @@ export default function IosAttendanceTab({
 
   // Face Enroll Modal
   const [showEnroll, setShowEnroll] = useState(false);
+  const [nextStaffId, setNextStaffId] = useState('');
   const [enrollName, setEnrollName] = useState('');
+
+  const openEnrollModal = () => {
+    setShowEnroll(true);
+    setNextStaffId('');
+    getNextStaffNumericId().then(setNextStaffId);
+  };
   const [enrollRole, setEnrollRole] = useState('Kỹ thuật viên');
   const [fileThang, setFileThang] = useState<File | null>(null);
   const [fileTrai, setFileTrai] = useState<File | null>(null);
@@ -105,7 +113,9 @@ export default function IosAttendanceTab({
     }
     setEnrolling(true);
     try {
+      const resolvedId = nextStaffId || (await getNextStaffNumericId());
       await enrollStaffFace({
+        staffId: resolvedId,
         staffName: enrollName,
         role: enrollRole,
         penId: currentPenId || '123',
@@ -114,11 +124,12 @@ export default function IosAttendanceTab({
         filePhai,
       });
       setShowEnroll(false);
+      setNextStaffId('');
       setEnrollName('');
       setFileThang(null);
       setFileTrai(null);
       setFilePhai(null);
-      onNotify?.(`Đã đăng ký khuôn mặt cho ${enrollName}`);
+      onNotify?.(`Đã đăng ký khuôn mặt cho ${enrollName} (ID: ${resolvedId})`);
       await loadData();
     } catch (err: any) {
       setEnrollErr(err?.message || 'Đăng ký khuôn mặt thất bại.');
@@ -156,7 +167,7 @@ export default function IosAttendanceTab({
           })}
         </div>
         <button
-          onClick={() => setShowEnroll(true)}
+          onClick={openEnrollModal}
           className="px-3 py-2 rounded-xl bg-emerald-600 text-white text-[12px] font-bold flex items-center gap-1 shrink-0 shadow-sm"
         >
           <UserPlus className="w-3.5 h-3.5" />
@@ -225,7 +236,7 @@ export default function IosAttendanceTab({
             </div>
             <button
               type="button"
-              onClick={() => setShowEnroll(true)}
+              onClick={openEnrollModal}
               className="px-3 py-2 rounded-xl bg-emerald-600 text-white text-[12px] font-bold inline-flex items-center gap-1 shrink-0"
             >
               <UserPlus className="w-3.5 h-3.5" />
@@ -264,7 +275,7 @@ export default function IosAttendanceTab({
               </button>
             </div>
             <p className="text-[11px] text-emerald-700 bg-emerald-50 rounded-xl px-3 py-1.5 font-medium">
-              ID nhân viên sẽ tự động tăng trong database.
+              Mã nhân viên số tự tăng từ DB: <strong>{nextStaffId || 'Đang đọc...'}</strong>
             </p>
             <form onSubmit={handleEnroll} className="space-y-2.5">
               <input

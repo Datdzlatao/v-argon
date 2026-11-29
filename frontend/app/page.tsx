@@ -857,9 +857,7 @@ export default function Home() {
           }
         }
       )
-      .subscribe((status) => {
-        console.log('📡 Full Database Realtime Subscription Status:', status);
-      });
+      .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
@@ -1091,7 +1089,7 @@ export default function Home() {
 
   // --- MAIN FACEBOOK NEWSFEED DASHBOARD ---
   return (
-    <div className="min-h-screen bg-fb-bg flex flex-col">
+    <div className="min-h-screen bg-fb-bg flex flex-col overflow-x-hidden">
       {/* 1. Facebook-Style Sticky Top Bar */}
       <Navbar
         currentMode={currentMode}

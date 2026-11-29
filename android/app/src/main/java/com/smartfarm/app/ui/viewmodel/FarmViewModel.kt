@@ -1092,12 +1092,13 @@ class FarmViewModel(
         staffId: String,
         name: String,
         role: String,
+        penId: String? = _currentPenId.value,
         thangBytes: ByteArray,
         traiBytes: ByteArray? = null,
         phaiBytes: ByteArray? = null
     ) {
         viewModelScope.launch {
-            val (_, msg) = repository.enrollStaffFace(staffId, name, role, _currentPenId.value, thangBytes, traiBytes, phaiBytes)
+            val (_, msg) = repository.enrollStaffFace(staffId, name, role, penId, thangBytes, traiBytes, phaiBytes)
             loadStaff()
             showToast(msg)
         }
