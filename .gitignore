@@ -48,3 +48,7 @@ stop.sh
 
 # Playwright CLI output (may contain credentials)
 .playwright-cli/
+.ECC/
+run_ecc.sh 
+build_apk.sh 
+.agents/skills/anthropic-cybersecurity-skills
