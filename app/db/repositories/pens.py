@@ -32,6 +32,7 @@ _PEN_WEBCAMS: dict[str, str] = {
     "PEN-B01": "0",
     "PEN-B02": "0"
 }
+_PEN_SCALES: dict[str, str] = {}
 
 
 
@@ -83,6 +84,8 @@ class PensRepository:
                 p["webcam_url"] = _PEN_WEBCAMS[pid]
             elif not p.get("webcam_url"):
                 p["webcam_url"] = "0"
+            if not p.get("scale") and pid in _PEN_SCALES:
+                p["scale"] = _PEN_SCALES[pid]
         return pens
 
     def get_by_id(self, pen_id: str, user_id: Optional[str] = None) -> Optional[dict[str, Any]]:
@@ -116,6 +119,8 @@ class PensRepository:
                 pen["webcam_url"] = _PEN_WEBCAMS[clean_id]
             elif not pen.get("webcam_url"):
                 pen["webcam_url"] = "0"
+            if not pen.get("scale") and clean_id in _PEN_SCALES:
+                pen["scale"] = _PEN_SCALES[clean_id]
         return pen
 
     def create_pen(
@@ -126,9 +131,12 @@ class PensRepository:
         user_id: Optional[str] = None,
         camera_url: Optional[str] = None,
         webcam_url: Optional[str] = "0",
+        scale: Optional[str] = "large",
     ) -> dict[str, Any]:
         """Create a new pen assigned to a specific user_id."""
         clean_id = pen_id.strip()
+        clean_scale = (scale or "large").strip()
+        _PEN_SCALES[clean_id] = clean_scale
         if camera_url:
             _PEN_CAMERAS[clean_id] = camera_url.strip()
         if webcam_url:
@@ -136,6 +144,7 @@ class PensRepository:
 
         existing = self.get_by_id(clean_id)
         if existing:
+            existing["scale"] = clean_scale
             if camera_url:
                 existing["camera_url"] = camera_url.strip()
             if webcam_url:
@@ -146,6 +155,7 @@ class PensRepository:
             "id": clean_id,
             "name": name.strip(),
             "type": pen_type.strip(),
+            "scale": clean_scale,
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
         if camera_url:
@@ -155,11 +165,13 @@ class PensRepository:
         if user_id:
             item["user_id"] = str(user_id).strip()
 
-        # Thử chèn bản ghi kèm camera_url, webcam_url vào Supabase
+        # Thử chèn bản ghi kèm camera_url, webcam_url, scale vào Supabase
         try:
             response = self.client.table(self._table).insert(item).execute()
             if response.data:
                 ret = response.data[0]
+                if not ret.get("scale"):
+                    ret["scale"] = clean_scale
                 if camera_url and not ret.get("camera_url"):
                     ret["camera_url"] = camera_url.strip()
                 if webcam_url and not ret.get("webcam_url"):
@@ -167,12 +179,13 @@ class PensRepository:
                 return ret
         except Exception as e:
             err_msg = str(e)
-            logger.warning(f"Error creating pen in Supabase: {err_msg}. Retrying without optional camera columns if missing.")
+            logger.warning(f"Error creating pen in Supabase: {err_msg}. Retrying without optional columns if missing.")
             try:
-                fallback_item = {k: v for k, v in item.items() if k not in ("camera_url", "webcam_url")}
+                fallback_item = {k: v for k, v in item.items() if k not in ("camera_url", "webcam_url", "scale")}
                 res_retry = self.client.table(self._table).insert(fallback_item).execute()
                 if res_retry.data:
                     ret = res_retry.data[0]
+                    ret["scale"] = clean_scale
                     if camera_url:
                         ret["camera_url"] = camera_url.strip()
                     if webcam_url:
@@ -185,8 +198,11 @@ class PensRepository:
         return item
 
     def update_pen(self, pen_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]:
-        """Update pen attributes (such as camera_url, webcam_url, name, type)."""
+        """Update pen attributes (such as camera_url, webcam_url, scale, name, type)."""
         clean_id = pen_id.strip()
+        scale = updates.get("scale")
+        if scale is not None:
+            _PEN_SCALES[clean_id] = str(scale).strip()
         camera_url = updates.get("camera_url")
         if camera_url is not None:
             _PEN_CAMERAS[clean_id] = str(camera_url).strip()
@@ -207,6 +223,8 @@ class PensRepository:
             res = self.client.table(self._table).update(updates).eq("id", clean_id).execute()
             if res.data and len(res.data) > 0:
                 ret = res.data[0]
+                if scale and not ret.get("scale"):
+                    ret["scale"] = scale
                 if camera_url and not ret.get("camera_url"):
                     ret["camera_url"] = camera_url
                 if webcam_url and not ret.get("webcam_url"):
@@ -214,9 +232,9 @@ class PensRepository:
                 return ret
         except Exception as e:
             err_msg = str(e)
-            logger.warning(f"Error updating pen in Supabase: {err_msg}. Stripping missing camera columns.")
+            logger.warning(f"Error updating pen in Supabase: {err_msg}. Stripping missing optional columns.")
             try:
-                safe_updates = {k: v for k, v in updates.items() if k not in ("camera_url", "webcam_url")}
+                safe_updates = {k: v for k, v in updates.items() if k not in ("camera_url", "webcam_url", "scale")}
                 if safe_updates:
                     self.client.table(self._table).update(safe_updates).eq("id", clean_id).execute()
             except Exception as e2:

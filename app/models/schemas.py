@@ -14,6 +14,7 @@ class PenBase(BaseModel):
     id: str = Field(..., description="Mã chuồng trại (ví dụ: '123', 'PEN_A01')")
     name: Optional[str] = Field(default="Chuồng Mới", description="Tên định danh chuồng")
     type: Optional[str] = Field(default="livestock", description="Phân loại: livestock, crops, greenhouse")
+    scale: Optional[str] = Field(default="large", description="Quy mô: small_medium hoặc large")
     user_id: Optional[str] = Field(default=None, description="UUID của chủ sở hữu chuồng")
     camera_url: Optional[str] = Field(default=None, description="URL IP Webcam / RTSP stream của chuồng/vườn này (IP Cam điện thoại)")
     webcam_url: Optional[str] = Field(default="0", description="Nguồn Webcam máy tính (ví dụ '0', '1', hoặc USB Cam)")
@@ -26,6 +27,7 @@ class PenCreate(PenBase):
 class PenUpdate(BaseModel):
     name: Optional[str] = Field(default=None, description="Tên định danh chuồng")
     type: Optional[str] = Field(default=None, description="Phân loại: livestock, crops, greenhouse")
+    scale: Optional[str] = Field(default=None, description="Quy mô: small_medium hoặc large")
     camera_url: Optional[str] = Field(default=None, description="URL IP Webcam / RTSP stream")
     webcam_url: Optional[str] = Field(default=None, description="Nguồn Webcam máy tính")
 
@@ -325,10 +327,11 @@ class StaffBase(BaseModel):
 
 
 class StaffCreate(StaffBase):
-    pass
+    user_id: Optional[str] = Field(default=None, description="ID chủ trang trại")
 
 
 class StaffInDB(StaffBase):
+    user_id: Optional[str] = None
     avatar_url: Optional[str] = None
     created_at: Optional[datetime] = None
     model_config = ConfigDict(from_attributes=True)
@@ -340,6 +343,7 @@ class StaffCheckInRequest(BaseModel):
     pen_id: Optional[str] = Field(default="123", description="Mã chuồng nơi điểm danh")
     check_type: Optional[str] = Field(default="check_in", description="Loại chấm công: check_in (Vào ca), check_out (Tan ca), instant (Chấm công tức thì mọi lúc)")
     note: Optional[str] = Field(default="", description="Ghi chú thêm khi điểm danh")
+    user_id: Optional[str] = Field(default=None, description="ID chủ trang trại")
 
 
 class UniformInspectRequest(BaseModel):
@@ -355,6 +359,7 @@ class StaffLiveScanRequest(BaseModel):
     weekday: Optional[int] = Field(default=-1, description="Mã ngày quy định đồng phục (-1: mặc định)")
     auto_checkin: Optional[bool] = Field(default=True, description="Tự động ghi nhận chấm công nếu nhận diện được nhân viên")
     return_annotated: Optional[bool] = Field(default=False, description="Có trả về ảnh HUD Base64 không")
+    user_id: Optional[str] = Field(default=None, description="ID chủ trang trại")
 
 
 class StaffAttendanceInDB(BaseModel):

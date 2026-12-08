@@ -15,7 +15,7 @@ interface LeftSidebarProps {
   userEmail: string;
   currentMode: 'livestock' | 'cultivation';
   onModeChange: (mode: 'livestock' | 'cultivation') => void;
-  pens: Array<{ id: string; name: string; type: string; hasAlert?: boolean }>;
+  pens: Array<{ id: string; name: string; type: string; scale?: string; hasAlert?: boolean }>;
   currentPenId: string;
   onSelectPen: (penId: string) => void;
   onOpenAddPenModal: () => void;
@@ -120,6 +120,15 @@ export default function LeftSidebar({
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
+                  {pen.scale === 'small_medium' ? (
+                    <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap">
+                      Nhỏ/Vừa
+                    </span>
+                  ) : pen.scale === 'large' ? (
+                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 whitespace-nowrap">
+                      Quy mô lớn
+                    </span>
+                  ) : null}
                   {hasAlert && <AlertTriangle className="w-3.5 h-3.5 text-rose-500 shrink-0" />}
                   <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
                 </div>

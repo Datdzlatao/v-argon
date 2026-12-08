@@ -146,7 +146,7 @@ fun HomeScreen(
             isOpen = showAddPenDialog,
             currentMode = currentMode,
             onDismiss = { showAddPenDialog = false },
-            onConfirm = { id, name, type, cam, webcam -> viewModel.addPen(id, name, type, cam, webcam) }
+            onConfirm = { id, name, type, scale, cam, webcam -> viewModel.addPen(id, name, type, scale, cam, webcam) }
         )
 
         AddDeviceDialog(

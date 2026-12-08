@@ -29,6 +29,9 @@ import {
   Settings,
   Cpu,
   QrCode,
+  Lock,
+  Building2,
+  UserCheck,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import WebSocketStreamPlayer from '../components/WebSocketStreamPlayer';
@@ -137,8 +140,28 @@ export default function IosPwaPage() {
   const [showAddPen, setShowAddPen] = useState(false);
   const [newPenName, setNewPenName] = useState('');
   const [newPenType, setNewPenType] = useState<'livestock' | 'cultivation'>('livestock');
+  const [newPenScale, setNewPenScale] = useState<'small_medium' | 'large'>('small_medium');
   const [newPenCam, setNewPenCam] = useState('');
   const [newPenWebcam, setNewPenWebcam] = useState('0');
+
+  const loadPenScales = (): Record<string, 'small_medium' | 'large'> => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.localStorage.getItem('vargon_pen_scales');
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const savePenScale = (penId: string, scale: 'small_medium' | 'large') => {
+    if (typeof window === 'undefined' || !penId) return;
+    try {
+      const current = loadPenScales();
+      current[penId] = scale;
+      window.localStorage.setItem('vargon_pen_scales', JSON.stringify(current));
+    } catch {}
+  };
 
   const [showAddDevice, setShowAddDevice] = useState(false);
   const [newDevName, setNewDevName] = useState('');
@@ -229,10 +252,12 @@ export default function IosPwaPage() {
       if (activeUserId) query = query.eq('user_id', activeUserId);
       const { data: supaPens } = await query;
 
+      const storedScales = loadPenScales();
       let loadedPens: PenItem[] = (supaPens || []).map((p: any) => ({
         id: p.id,
         name: p.name,
         type: p.type,
+        scale: p.scale || storedScales[p.id] || 'large',
         camera_url: p.camera_url,
         webcam_url: p.webcam_url,
       }));
@@ -240,7 +265,12 @@ export default function IosPwaPage() {
       if (loadedPens.length === 0) {
         const dash = await fetchDashboardState(preferredPenId, activeUserId).catch(() => null);
         if (dash?.pens?.length) {
-          loadedPens = dash.pens.filter((p: any) => (p.type || 'livestock') === mode);
+          loadedPens = dash.pens
+            .filter((p: any) => (p.type || 'livestock') === mode)
+            .map((p: any) => ({
+              ...p,
+              scale: p.scale || storedScales[p.id] || 'large',
+            }));
         }
       }
 
@@ -448,7 +478,8 @@ export default function IosPwaPage() {
     e.preventDefault();
     if (!newPenName.trim() || !activeUserId) return;
     const id = `${newPenType === 'cultivation' ? 'PEN-B' : 'PEN-A'}-${Date.now().toString().slice(-3)}`;
-    const payload = {
+    savePenScale(id, newPenScale);
+    const basePayload = {
       id,
       name: newPenName.trim(),
       type: newPenType,
@@ -456,7 +487,11 @@ export default function IosPwaPage() {
       webcam_url: newPenWebcam.trim() || '0',
       user_id: activeUserId,
     };
-    await supabase.from('pens').insert([payload]);
+    const payload = { ...basePayload, scale: newPenScale };
+    const { error } = await supabase.from('pens').insert([payload]);
+    if (error) {
+      await supabase.from('pens').insert([basePayload]);
+    }
     await fetch(`${BACKEND_URL}/api/pens`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -464,10 +499,27 @@ export default function IosPwaPage() {
     }).catch(() => {});
     setShowAddPen(false);
     setNewPenName('');
+    setNewPenScale('small_medium');
     setNewPenCam('');
     setCurrentMode(newPenType);
     await loadPensAndData(newPenType, id);
-    showToast(`Đã tạo khu vực ${payload.name}`);
+    const scaleLabel = newPenScale === 'large' ? 'Quy mô lớn' : 'Quy mô nhỏ, vừa';
+    showToast(`Đã tạo khu vực ${payload.name} (${scaleLabel})`);
+  };
+
+  const handleUpgradePenScale = async (penId: string) => {
+    if (!penId) return;
+    savePenScale(penId, 'large');
+    setPens((prev) => prev.map((p) => (p.id === penId ? { ...p, scale: 'large' } : p)));
+    try {
+      await supabase.from('pens').update({ scale: 'large' }).eq('id', penId);
+    } catch {}
+    await fetch(`${BACKEND_URL}/api/pens/${encodeURIComponent(penId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scale: 'large' }),
+    }).catch(() => {});
+    showToast('Đã nâng cấp lên Quy mô lớn — Mở khóa Giám sát hành động & Chấm công!');
   };
 
   const handleSaveCameraConfig = async (e: React.FormEvent) => {
@@ -1011,6 +1063,30 @@ export default function IosPwaPage() {
 
         {/* TAB 2: CAMERA AI */}
         {activeTab === 'camera' && (
+          (currentPen?.scale || 'large') !== 'large' ? (
+            <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200/80 space-y-4 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
+                <Lock className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-[16px] font-bold text-slate-900">Giám Sát Hành Động Đang Khóa</h3>
+                <span className="inline-block mt-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                  Quy mô nhỏ, vừa • {currentPen?.name || 'Khu vực hiện tại'}
+                </span>
+                <p className="text-[13px] text-slate-500 mt-2 leading-relaxed">
+                  Tính năng AI giám sát hành động &amp; chấm công chỉ khả dụng cho khu vực <strong>Quy mô lớn</strong>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleUpgradePenScale(currentPenId)}
+                className="w-full py-3 rounded-2xl bg-emerald-600 text-white font-bold text-[14px] flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition"
+              >
+                <Building2 className="w-4 h-4" />
+                Nâng cấp lên Quy mô lớn
+              </button>
+            </div>
+          ) : (
           <div className="space-y-3">
             <div className="flex items-center gap-2">
               <div className="flex-1 bg-black/[0.06] p-1 rounded-xl grid grid-cols-3 gap-1">
@@ -1096,17 +1172,44 @@ export default function IosPwaPage() {
               </div>
             )}
           </div>
+          )
         )}
 
         {/* TAB 3: ATTENDANCE & FACE SCAN */}
         {activeTab === 'attendance' && (
+          (currentPen?.scale || 'large') !== 'large' ? (
+            <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200/80 space-y-4 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
+                <Lock className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-[16px] font-bold text-slate-900">Chấm Công Nhân Sự Đang Khóa</h3>
+                <span className="inline-block mt-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                  Quy mô nhỏ, vừa • {currentPen?.name || 'Khu vực hiện tại'}
+                </span>
+                <p className="text-[13px] text-slate-500 mt-2 leading-relaxed">
+                  Tính năng quét khuôn mặt, kiểm tra bảo hộ &amp; chấm công chỉ khả dụng cho khu vực <strong>Quy mô lớn</strong>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleUpgradePenScale(currentPenId)}
+                className="w-full py-3 rounded-2xl bg-emerald-600 text-white font-bold text-[14px] flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition"
+              >
+                <Building2 className="w-4 h-4" />
+                Nâng cấp lên Quy mô lớn
+              </button>
+            </div>
+          ) : (
           <IosAttendanceTab
             currentPenId={currentPenId}
+            userId={activeUserId}
             isFaceCamOn={isFaceCamOn}
             onToggleFaceCam={handleToggleFaceCam}
             faceTelemetry={faceTelemetry}
             onNotify={showToast}
           />
+          )
         )}
 
         {/* TAB 4: MANAGE */}
@@ -1116,6 +1219,7 @@ export default function IosPwaPage() {
             penName={currentPen?.name || 'Toàn Trang Trại'}
             penType={(currentPen as any)?.type || currentMode}
             pens={pens}
+            userId={activeUserId}
             onRefreshParent={() => loadPensAndData(currentMode, currentPenId)}
             onNotify={showToast}
             onQuickAccessCrop={async (cropId, penId) => {
@@ -1258,6 +1362,59 @@ export default function IosPwaPage() {
               <option value="livestock">Chăn Nuôi</option>
               <option value="cultivation">Trồng Trọt</option>
             </select>
+
+            <div className="space-y-2">
+              <p className="text-[12px] font-semibold text-slate-600">
+                Quy mô {newPenType === 'livestock' ? 'chuồng nuôi' : 'khu vườn'}
+              </p>
+              <div className="grid grid-cols-1 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewPenScale('small_medium')}
+                  className={`text-left p-3 rounded-2xl border transition ${
+                    newPenScale === 'small_medium'
+                      ? 'border-emerald-600 bg-emerald-50/80 ring-2 ring-emerald-500/20'
+                      : 'border-slate-200 bg-[#F2F2F7]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[13px] font-bold text-slate-900 flex items-center gap-1.5">
+                      <Home className="w-3.5 h-3.5 text-emerald-700" />
+                      Quy mô nhỏ, vừa
+                    </span>
+                    <span className="text-[10px] font-semibold text-slate-500 flex items-center gap-1">
+                      <Lock className="w-3 h-3" /> Tiêu chuẩn
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    Cảm biến môi trường, đàn nuôi &amp; kho. Chưa gồm Giám sát hành động &amp; Chấm công.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setNewPenScale('large')}
+                  className={`text-left p-3 rounded-2xl border transition ${
+                    newPenScale === 'large'
+                      ? 'border-emerald-600 bg-emerald-50/90 ring-2 ring-emerald-500/20'
+                      : 'border-slate-200 bg-[#F2F2F7]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[13px] font-bold text-emerald-800 flex items-center gap-1.5">
+                      <Building2 className="w-3.5 h-3.5 text-emerald-700" />
+                      Quy mô lớn
+                    </span>
+                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                      Mở khóa AI
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-700 mt-1">
+                    Mở khóa thêm 2 tính năng: <strong>Giám sát hành động</strong> &amp; <strong>Chấm công</strong>.
+                  </p>
+                </button>
+              </div>
+            </div>
             <input
               value={newPenCam}
               onChange={(e) => setNewPenCam(e.target.value)}

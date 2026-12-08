@@ -13,12 +13,14 @@ CREATE TABLE IF NOT EXISTS public.pens (
     name TEXT,
     user_id UUID DEFAULT auth.uid(),
     type TEXT DEFAULT 'livestock',
+    scale TEXT DEFAULT 'large',
     camera_url TEXT,
     webcam_url TEXT DEFAULT '0',
     created_at TIMESTAMPTZ DEFAULT now()
 );
 
--- Hỗ trợ nâng cấp cột camera_url và webcam_url nếu bảng pens đã tồn tại từ trước
+-- Hỗ trợ nâng cấp cột scale, camera_url và webcam_url nếu bảng pens đã tồn tại từ trước
+ALTER TABLE IF EXISTS public.pens ADD COLUMN IF NOT EXISTS scale TEXT DEFAULT 'large';
 ALTER TABLE IF EXISTS public.pens ADD COLUMN IF NOT EXISTS camera_url TEXT;
 ALTER TABLE IF EXISTS public.pens ADD COLUMN IF NOT EXISTS webcam_url TEXT DEFAULT '0';
 
@@ -175,6 +177,7 @@ CREATE SEQUENCE IF NOT EXISTS public.staff_id_seq START 1;
 
 CREATE TABLE IF NOT EXISTS public.staff (
     id TEXT PRIMARY KEY DEFAULT nextval('public.staff_id_seq')::TEXT,
+    user_id UUID DEFAULT auth.uid(),
     name TEXT NOT NULL,
     role TEXT DEFAULT 'Kỹ thuật viên',
     pen_id TEXT REFERENCES public.pens(id) ON DELETE SET NULL,
@@ -184,6 +187,7 @@ CREATE TABLE IF NOT EXISTS public.staff (
     created_at TIMESTAMPTZ DEFAULT now()
 );
 
+ALTER TABLE IF EXISTS public.staff ADD COLUMN IF NOT EXISTS user_id UUID DEFAULT auth.uid();
 ALTER TABLE IF EXISTS public.staff ADD COLUMN IF NOT EXISTS daily_wage BIGINT DEFAULT 300000;
 
 CREATE OR REPLACE FUNCTION public.get_max_staff_numeric_id()
@@ -198,6 +202,7 @@ $$;
 
 CREATE TABLE IF NOT EXISTS public.staff_attendance (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id UUID DEFAULT auth.uid(),
     staff_id TEXT REFERENCES public.staff(id) ON DELETE CASCADE,
     staff_name TEXT NOT NULL,
     pen_id TEXT REFERENCES public.pens(id) ON DELETE SET NULL,
@@ -208,6 +213,8 @@ CREATE TABLE IF NOT EXISTS public.staff_attendance (
     note TEXT,
     created_at TIMESTAMPTZ DEFAULT now()
 );
+
+ALTER TABLE IF EXISTS public.staff_attendance ADD COLUMN IF NOT EXISTS user_id UUID DEFAULT auth.uid();
 
 -- Phân hệ Quản Lý Chung (Thu Chi, NextFarm Office, Nhân Sự & Khoán, QR Video) theo từng tài khoản
 CREATE TABLE IF NOT EXISTS public.farm_finances (
@@ -327,7 +334,11 @@ DECLARE
     user_scoped_tables text[] := ARRAY[
         'pens', 'inventory', 'inventory_logs', 'usage_logs', 'chat_messages',
         'farm_finances', 'farm_office_records', 'office', 'farm_automation_rules',
-        'farm_hr_leaves', 'farm_hr_quotas', 'farm_video_qrs'
+        'farm_hr_leaves', 'farm_hr_quotas', 'farm_video_qrs',
+        'staff', 'staff_attendance'
+    ];
+    strict_hr_tables text[] := ARRAY[
+        'staff', 'staff_attendance', 'farm_hr_leaves', 'farm_hr_quotas'
     ];
 BEGIN
     FOR tbl IN 
@@ -343,7 +354,12 @@ BEGIN
         EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl);
         EXECUTE format('DROP POLICY IF EXISTS allow_all_backend_ops ON public.%I;', tbl);
         EXECUTE format('DROP POLICY IF EXISTS tenant_isolation_policy ON public.%I;', tbl);
-        IF tbl = ANY(user_scoped_tables) THEN
+        IF tbl = ANY(strict_hr_tables) THEN
+            EXECUTE format(
+                'CREATE POLICY tenant_isolation_policy ON public.%I FOR ALL USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());',
+                tbl
+            );
+        ELSIF tbl = ANY(user_scoped_tables) THEN
             EXECUTE format(
                 'CREATE POLICY tenant_isolation_policy ON public.%I FOR ALL USING (user_id IS NULL OR user_id = auth.uid()) WITH CHECK (user_id IS NULL OR user_id = auth.uid());',
                 tbl

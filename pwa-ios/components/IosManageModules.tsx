@@ -75,6 +75,7 @@ export default function IosManageModules({
   penName,
   penType = 'livestock',
   pens = [],
+  userId = null,
   onRefreshParent,
   onNotify,
   onQuickAccessCrop,
@@ -83,6 +84,7 @@ export default function IosManageModules({
   penName: string;
   penType?: string;
   pens?: Array<{ id: string; name: string; type?: string }>;
+  userId?: string | null;
   onRefreshParent?: () => void;
   onNotify?: (msg: string) => void;
   onQuickAccessCrop?: (cropId: string, penId?: string) => void;
@@ -171,13 +173,19 @@ export default function IosManageModules({
   };
 
   const loadSupabaseModules = async () => {
+    if (!userId) {
+      setStaffList([]);
+      setLeaves([]);
+      setQuotas([]);
+      return;
+    }
     try {
       const [finRes, leaveRes, quotaRes, qrRes, staffRes] = await Promise.all([
-        supabase.from('farm_finances').select('*').order('id', { ascending: false }).limit(30),
-        supabase.from('farm_hr_leaves').select('*').order('id', { ascending: false }).limit(20),
-        supabase.from('farm_hr_quotas').select('*').order('id', { ascending: false }).limit(20),
-        supabase.from('farm_video_qrs').select('*').order('id', { ascending: false }).limit(20),
-        supabase.from('staff').select('*').order('id'),
+        supabase.from('farm_finances').select('*').eq('user_id', userId).order('id', { ascending: false }).limit(30),
+        supabase.from('farm_hr_leaves').select('*').eq('user_id', userId).order('id', { ascending: false }).limit(20),
+        supabase.from('farm_hr_quotas').select('*').eq('user_id', userId).order('id', { ascending: false }).limit(20),
+        supabase.from('farm_video_qrs').select('*').eq('user_id', userId).order('id', { ascending: false }).limit(20),
+        supabase.from('staff').select('*').eq('user_id', userId).order('id'),
       ]);
 
       if (finRes.data) {
@@ -223,10 +231,10 @@ export default function IosManageModules({
           }))
         );
       }
-      if (staffRes.data && staffRes.data.length > 0) {
+      if (staffRes.data) {
         setStaffList(staffRes.data);
       } else {
-        const fallbackStaff = await fetch(`${backendUrl}/api/staff`).then((r) => (r.ok ? r.json() : [])).catch(() => []);
+        const fallbackStaff = await fetch(`${backendUrl}/api/staff?user_id=${encodeURIComponent(userId)}`).then((r) => (r.ok ? r.json() : [])).catch(() => []);
         if (Array.isArray(fallbackStaff)) {
           setStaffList(fallbackStaff);
         }
@@ -250,7 +258,7 @@ export default function IosManageModules({
     loadOffice();
     loadSupabaseModules();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [userId]);
 
   useEffect(() => {
     try {
@@ -355,10 +363,10 @@ export default function IosManageModules({
 
   const addLeave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!leaveStaff.trim() || !leaveReason.trim()) return;
+    if (!leaveStaff.trim() || !leaveReason.trim() || !userId) return;
     const { data } = await supabase
       .from('farm_hr_leaves')
-      .insert([{ staff_name: leaveStaff.trim(), reason: leaveReason.trim(), leave_date: new Date().toISOString().slice(0, 10), status: 'pending' }])
+      .insert([{ user_id: userId, staff_name: leaveStaff.trim(), reason: leaveReason.trim(), leave_date: new Date().toISOString().slice(0, 10), status: 'pending' }])
       .select()
       .single();
     setLeaves((prev) => [
@@ -370,17 +378,18 @@ export default function IosManageModules({
   };
 
   const updateLeaveStatus = async (id: string, status: 'approved' | 'rejected') => {
+    if (!userId) return;
     setLeaves((prev) => prev.map((x) => (x.id === id ? { ...x, status } : x)));
-    await supabase.from('farm_hr_leaves').update({ status }).eq('id', id);
+    await supabase.from('farm_hr_leaves').update({ status }).eq('id', id).eq('user_id', userId);
   };
 
   const addQuota = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!quotaStaff.trim() || !quotaTask.trim()) return;
+    if (!quotaStaff.trim() || !quotaTask.trim() || !userId) return;
     const tgt = Number(quotaTarget) || 100;
     const { data } = await supabase
       .from('farm_hr_quotas')
-      .insert([{ staff_name: quotaStaff.trim(), task_name: quotaTask.trim(), target: tgt, completed: 0, unit: 'kg' }])
+      .insert([{ user_id: userId, staff_name: quotaStaff.trim(), task_name: quotaTask.trim(), target: tgt, completed: 0, unit: 'kg' }])
       .select()
       .single();
     setQuotas((prev) => [
@@ -724,7 +733,7 @@ export default function IosManageModules({
       })()}
 
       {subTab === 'hr' && (
-        <IosHrFaceEnrollCard penId={penId} onNotify={onNotify} />
+        <IosHrFaceEnrollCard penId={penId} userId={userId} onNotify={onNotify} />
       )}
 
       {subTab === 'qr' && (
@@ -801,9 +810,11 @@ export default function IosManageModules({
 
 function IosHrFaceEnrollCard({
   penId,
+  userId,
   onNotify,
 }: {
   penId: string;
+  userId?: string | null;
   onNotify?: (msg: string) => void;
 }) {
   const [name, setName] = useState('');
@@ -827,6 +838,7 @@ function IosHrFaceEnrollCard({
         staffName: name,
         role,
         penId: penId || '123',
+        userId,
         fileThang,
         fileTrai,
         filePhai,

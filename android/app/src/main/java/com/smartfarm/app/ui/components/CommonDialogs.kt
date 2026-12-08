@@ -1,8 +1,12 @@
 package com.smartfarm.app.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -30,13 +34,14 @@ fun AddPenDialog(
     isOpen: Boolean,
     currentMode: String,
     onDismiss: () -> Unit,
-    onConfirm: (id: String, name: String, type: String, cameraUrl: String, webcamUrl: String) -> Unit
+    onConfirm: (id: String, name: String, type: String, scale: String, cameraUrl: String, webcamUrl: String) -> Unit
 ) {
     if (!isOpen) return
 
     var id by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var type by remember { mutableStateOf(currentMode) }
+    var scale by remember { mutableStateOf("small_medium") }
     var cameraUrl by remember { mutableStateOf("") }
     var webcamUrl by remember { mutableStateOf("0") }
 
@@ -44,13 +49,15 @@ fun AddPenDialog(
         Card(
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = Color.White),
-            border = androidx.compose.foundation.BorderStroke(1.dp, FarmCardBorderLight),
+            border = BorderStroke(1.dp, FarmCardBorderLight),
             elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
             modifier = Modifier.fillMaxWidth().padding(12.dp)
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                modifier = Modifier
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
                     text = if (type == "livestock") "Thêm Chuồng Trại Mới" else "Thêm Vườn Trồng Mới",
@@ -93,6 +100,89 @@ fun AddPenDialog(
                     )
                 }
 
+                Text(
+                    text = if (type == "livestock") "Quy Mô Chuồng Nuôi" else "Quy Mô Khu Vườn",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = FarmForegroundLight
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (scale == "small_medium") FarmPrimary.copy(alpha = 0.08f) else FarmMutedLight,
+                        border = BorderStroke(
+                            width = if (scale == "small_medium") 1.5.dp else 1.dp,
+                            color = if (scale == "small_medium") FarmPrimary else FarmCardBorderLight
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { scale = "small_medium" }
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Quy mô nhỏ, vừa",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = FarmForegroundLight
+                                )
+                                RadioButton(
+                                    selected = scale == "small_medium",
+                                    onClick = { scale = "small_medium" },
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Text(
+                                text = "Gói tiêu chuẩn: Cảm biến môi trường, đàn nuôi & kho. Chưa gồm Giám sát hành động & Chấm công.",
+                                fontSize = 11.sp,
+                                color = FarmTextMutedLight
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (scale == "large") FarmPrimary.copy(alpha = 0.08f) else FarmMutedLight,
+                        border = BorderStroke(
+                            width = if (scale == "large") 1.5.dp else 1.dp,
+                            color = if (scale == "large") FarmPrimary else FarmCardBorderLight
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { scale = "large" }
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Quy mô lớn",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = FarmPrimary
+                                )
+                                RadioButton(
+                                    selected = scale == "large",
+                                    onClick = { scale = "large" },
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Text(
+                                text = "Mở khóa thêm 2 tính năng AI: Giám sát hành động & Chấm công nhân sự.",
+                                fontSize = 11.sp,
+                                color = FarmForegroundLight
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = cameraUrl,
                     onValueChange = { cameraUrl = it },
@@ -120,7 +210,7 @@ fun AddPenDialog(
                     Button(
                         onClick = {
                             if (id.isNotBlank() && name.isNotBlank()) {
-                                onConfirm(id.trim(), name.trim(), type, cameraUrl.trim(), webcamUrl.trim().ifBlank { "0" })
+                                onConfirm(id.trim(), name.trim(), type, scale, cameraUrl.trim(), webcamUrl.trim().ifBlank { "0" })
                                 onDismiss()
                             }
                         },
@@ -905,6 +995,104 @@ fun ConfigCameraDialog(
                         Text("Lưu 2 Luồng Camera", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun PenScaleLockedCard(
+    penName: String,
+    featureTitle: String,
+    featureDescription: String,
+    onUpgrade: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = BorderStroke(1.dp, FarmCardBorderLight),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .background(FarmMutedLight, RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = "Tính năng đang khóa",
+                    tint = FarmTextMutedLight,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+
+            Text(
+                text = "$featureTitle Đang Khóa",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = FarmForegroundLight
+            )
+
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = FarmMutedLight,
+                border = BorderStroke(1.dp, FarmCardBorderLight)
+            ) {
+                Text(
+                    text = "Quy mô nhỏ, vừa • $penName",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = FarmTextMutedLight,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+
+            Text(
+                text = featureDescription,
+                style = MaterialTheme.typography.bodySmall,
+                color = FarmTextMutedLight
+            )
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = FarmPrimary.copy(alpha = 0.06f),
+                border = BorderStroke(1.dp, FarmPrimary.copy(alpha = 0.2f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Quy mô lớn mở khóa thêm 2 tính năng AI:",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = FarmPrimary
+                    )
+                    Text(
+                        text = "• Giám sát hành động (AI Action Vision)\n• Chấm công nhân sự & Quét khuôn mặt",
+                        fontSize = 11.sp,
+                        color = FarmForegroundLight
+                    )
+                }
+            }
+
+            Button(
+                onClick = onUpgrade,
+                colors = ButtonDefaults.buttonColors(containerColor = FarmPrimary),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Nâng cấp lên Quy mô lớn", fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
         }
     }

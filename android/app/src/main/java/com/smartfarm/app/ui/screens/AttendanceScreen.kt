@@ -28,6 +28,7 @@ import com.smartfarm.app.data.models.AttendanceRecord
 import com.smartfarm.app.data.models.Pen
 import com.smartfarm.app.data.models.Staff
 import com.smartfarm.app.data.remote.ApiConfig
+import com.smartfarm.app.ui.components.PenScaleLockedCard
 import com.smartfarm.app.ui.components.WebSocketStreamPlayer
 import com.smartfarm.app.ui.theme.*
 import com.smartfarm.app.ui.viewmodel.FarmViewModel
@@ -44,6 +45,7 @@ fun AttendanceScreen(
     val attendanceHistory by viewModel.attendanceHistory.collectAsState()
     val pens by viewModel.pens.collectAsState()
     val currentPenId by viewModel.currentPenId.collectAsState()
+    val currentPen = pens.firstOrNull { it.id == currentPenId }
     val isFaceCamActive by viewModel.isFaceCameraActive.collectAsState()
     val faceTelemetry by viewModel.faceCameraTelemetry.collectAsState()
 
@@ -158,6 +160,14 @@ fun AttendanceScreen(
             }
         }
 
+        if (currentPen != null && !currentPen.isLargeScale) {
+            PenScaleLockedCard(
+                penName = currentPen.name,
+                featureTitle = "Chấm Công Nhân Sự",
+                featureDescription = "Khu vực này đang ở chế độ Quy mô nhỏ, vừa nên tính năng chấm công & quét khuôn mặt tạm thời bị khóa.",
+                onUpgrade = { viewModel.upgradePenScale(currentPenId) }
+            )
+        } else {
         // Nội dung theo Tab
         when (activeTab) {
             0 -> {
@@ -206,6 +216,7 @@ fun AttendanceScreen(
                     onSearchQueryChange = { searchQuery = it }
                 )
             }
+        }
         }
     }
 

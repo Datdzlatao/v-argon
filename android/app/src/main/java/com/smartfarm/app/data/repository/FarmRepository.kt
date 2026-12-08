@@ -123,7 +123,8 @@ class FarmRepository(
         val payload = mutableMapOf<String, Any>(
             "id" to trimmedId,
             "name" to pen.name.trim(),
-            "type" to pen.type
+            "type" to pen.type,
+            "scale" to pen.effectiveScale
         )
         if (isUuid) {
             payload["user_id"] = pen.userId!!
@@ -134,7 +135,24 @@ class FarmRepository(
         if (!pen.webcamUrl.isNullOrBlank()) {
             payload["webcam_url"] = pen.webcamUrl.trim()
         }
-        return supabase.upsert("pens", "id", payload)
+        val ok = supabase.upsert("pens", "id", payload)
+        if (!ok) {
+            payload.remove("scale")
+            return supabase.upsert("pens", "id", payload)
+        }
+        return true
+    }
+
+    suspend fun updatePenScale(penId: String, scale: String): Boolean {
+        val trimmedId = penId.trim()
+        try {
+            api.updatePenMetadata(trimmedId, mapOf("scale" to scale))
+        } catch (_: Exception) {}
+        return try {
+            supabase.update("pens", "id", trimmedId, mapOf("scale" to scale))
+        } catch (_: Exception) {
+            true
+        }
     }
 
     suspend fun deletePen(penId: String): Boolean {
@@ -766,18 +784,27 @@ class FarmRepository(
     // ==========================================
     // 8. STAFF & FACE ATTENDANCE
     // ==========================================
-    suspend fun getStaffList(): List<Staff> {
+    suspend fun getStaffList(userId: String? = null): List<Staff> {
         val typeToken = object : TypeToken<List<Staff>>() {}
-        return supabase.queryList("staff", emptyMap(), typeToken)
+        val params = if (!userId.isNullOrBlank()) mapOf("user_id" to "eq.$userId") else emptyMap()
+        return supabase.queryList("staff", params, typeToken)
     }
 
-    suspend fun getAttendanceHistory(): List<AttendanceRecord> {
-        val params = mapOf("order" to "created_at.desc", "limit" to "30")
+    suspend fun getAttendanceHistory(userId: String? = null): List<AttendanceRecord> {
+        val params = mutableMapOf("order" to "created_at.desc", "limit" to "30")
+        if (!userId.isNullOrBlank()) params["user_id"] = "eq.$userId"
         val typeToken = object : TypeToken<List<AttendanceRecord>>() {}
         return supabase.queryList("staff_attendance", params, typeToken)
     }
 
-    suspend fun checkInStaff(staffId: String, staffName: String, penId: String, checkType: String, note: String?): Boolean {
+    suspend fun checkInStaff(
+        staffId: String,
+        staffName: String,
+        penId: String,
+        checkType: String,
+        note: String?,
+        userId: String? = null
+    ): Boolean {
         val record = AttendanceRecord(
             staffId = staffId.trim(),
             staffName = staffName.trim(),
@@ -786,7 +813,8 @@ class FarmRepository(
             status = if (checkType == "check_out") "completed" else "present",
             confidence = 0.98,
             isReal = true,
-            note = note ?: "Điểm danh FaceID trên app Android"
+            note = note ?: "Điểm danh FaceID trên app Android",
+            userId = userId?.trim()?.takeIf { it.isNotBlank() }
         )
         return supabase.insert("staff_attendance", record)
     }
@@ -1071,20 +1099,25 @@ class FarmRepository(
         penId: String?,
         thangBytes: ByteArray,
         traiBytes: ByteArray? = null,
-        phaiBytes: ByteArray? = null
+        phaiBytes: ByteArray? = null,
+        userId: String? = null
     ): Pair<Boolean, String> {
         val cleanId = staffId.trim()
         val cleanName = name.trim()
         val cleanRole = role.trim().ifBlank { "Kỹ thuật viên" }
         val cleanPen = penId?.trim()?.takeIf { it.isNotBlank() }
+        val cleanUserId = userId?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanUserId == null) {
+            return false to "⚠️ Thiếu user_id để đăng ký nhân sự."
+        }
 
         val cThang = compressFaceJpeg(thangBytes)
         val cTrai = traiBytes?.let { compressFaceJpeg(it) }
         val cPhai = phaiBytes?.let { compressFaceJpeg(it) }
 
-        // 1. Tự động tăng ID nhân viên từ bảng staff (nếu không nhập tay) và lưu lên Supabase
+        // 1. Tự động tăng ID nhân viên từ bảng staff (nếu không nhập tay) và lưu lên Supabase kèm user_id
         val resolvedId = if (cleanId.isNotEmpty()) cleanId else {
-            val existing = try { getStaffList() } catch (_: Exception) { emptyList() }
+            val existing = try { getStaffList(cleanUserId) } catch (_: Exception) { emptyList() }
             val maxNum = existing.mapNotNull { it.id.trim().toIntOrNull() }.maxOrNull() ?: 0
             (maxNum + 1).toString()
         }
@@ -1093,7 +1126,8 @@ class FarmRepository(
                 "id" to resolvedId,
                 "name" to cleanName,
                 "role" to cleanRole,
-                "pen_id" to cleanPen
+                "pen_id" to cleanPen,
+                "user_id" to cleanUserId
             )
             supabase.upsert("staff", "id", staffPayload)
         } catch (e: Exception) {
@@ -1143,10 +1177,11 @@ class FarmRepository(
             val nameBody = cleanName.toRequestBody("text/plain".toMediaTypeOrNull())
             val roleBody = cleanRole.toRequestBody("text/plain".toMediaTypeOrNull())
             val penBody = (cleanPen ?: "").toRequestBody("text/plain".toMediaTypeOrNull())
+            val userIdBody = cleanUserId.toRequestBody("text/plain".toMediaTypeOrNull())
             val p1 = MultipartBody.Part.createFormData("file_thang", "thang.jpg", cThang.toRequestBody("image/jpeg".toMediaTypeOrNull()))
             val p2 = cTrai?.let { MultipartBody.Part.createFormData("file_nghieng_trai", "trai.jpg", it.toRequestBody("image/jpeg".toMediaTypeOrNull())) }
             val p3 = cPhai?.let { MultipartBody.Part.createFormData("file_nghieng_phai", "phai.jpg", it.toRequestBody("image/jpeg".toMediaTypeOrNull())) }
-            val res = api.enrollStaffFace(idBody, nameBody, roleBody, penBody, p1, p2, p3)
+            val res = api.enrollStaffFace(idBody, nameBody, roleBody, penBody, userIdBody, p1, p2, p3)
             if (res.isSuccessful) {
                 true to "✅ Đã thêm khuôn mặt $cleanName (ID: $resolvedId)"
             } else {

@@ -68,4 +68,14 @@ class SessionManager(context: Context) {
             apply()
         }
     }
+
+    fun savePenScale(penId: String, scale: String) {
+        if (penId.isBlank()) return
+        prefs.edit().putString("pen_scale_${penId.trim()}", scale).apply()
+    }
+
+    fun getPenScale(penId: String): String? {
+        if (penId.isBlank()) return null
+        return prefs.getString("pen_scale_${penId.trim()}", null)
+    }
 }

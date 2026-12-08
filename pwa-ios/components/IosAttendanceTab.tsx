@@ -26,6 +26,7 @@ import {
 
 interface IosAttendanceTabProps {
   currentPenId: string;
+  userId?: string | null;
   isFaceCamOn: boolean;
   onToggleFaceCam: () => void;
   faceTelemetry: any;
@@ -34,6 +35,7 @@ interface IosAttendanceTabProps {
 
 export default function IosAttendanceTab({
   currentPenId,
+  userId,
   isFaceCamOn,
   onToggleFaceCam,
   faceTelemetry,
@@ -68,7 +70,7 @@ export default function IosAttendanceTab({
   const [enrollErr, setEnrollErr] = useState('');
 
   const loadData = async () => {
-    const [st, hist] = await Promise.all([getStaffList(), getStaffAttendanceHistory(30)]);
+    const [st, hist] = await Promise.all([getStaffList(userId), getStaffAttendanceHistory(30, userId)]);
     setStaffList(st);
     setHistory(hist);
     if (st.length > 0 && !selectedStaffId) {
@@ -79,7 +81,7 @@ export default function IosAttendanceTab({
   useEffect(() => {
     loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [userId]);
 
   const handleManualCheckIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -93,6 +95,7 @@ export default function IosAttendanceTab({
         penId: currentPenId || '123',
         checkType,
         note: checkNote.trim() || undefined,
+        userId,
       });
       setCheckNote('');
       onNotify?.(`Đã ghi nhận ${checkType === 'check_in' ? 'Vào ca' : 'Tan ca'} cho ${staff.name}`);
@@ -119,6 +122,7 @@ export default function IosAttendanceTab({
         staffName: enrollName,
         role: enrollRole,
         penId: currentPenId || '123',
+        userId,
         fileThang,
         fileTrai,
         filePhai,

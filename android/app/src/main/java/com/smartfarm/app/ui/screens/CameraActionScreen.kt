@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.smartfarm.app.data.remote.ApiConfig
 import com.smartfarm.app.ui.components.ConfigCameraDialog
+import com.smartfarm.app.ui.components.PenScaleLockedCard
 import com.smartfarm.app.ui.components.WebSocketStreamPlayer
 import com.smartfarm.app.ui.theme.*
 import com.smartfarm.app.ui.viewmodel.FarmViewModel
@@ -132,6 +133,14 @@ fun CameraActionScreen(
             }
         }
 
+        if (currentPen != null && !currentPen.isLargeScale) {
+            PenScaleLockedCard(
+                penName = penName,
+                featureTitle = "Giám Sát Hành Động",
+                featureDescription = "Khu vực này đang ở chế độ Quy mô nhỏ, vừa nên tính năng AI phân tích hành động qua camera tạm thời bị khóa.",
+                onUpgrade = { viewModel.upgradePenScale(currentPenId) }
+            )
+        } else {
         LazyColumn(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -591,6 +600,7 @@ fun CameraActionScreen(
                     }
                 }
             }
+        }
         }
     }
 

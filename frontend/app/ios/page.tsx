@@ -28,6 +28,8 @@ import {
   ImagePlus,
   X,
   Briefcase,
+  Lock,
+  Building2,
 } from 'lucide-react';
 import './ios.css';
 import { supabase } from '../../lib/supabase';
@@ -67,8 +69,28 @@ interface PenItem {
   id: string;
   name: string;
   type?: string;
+  scale?: 'small_medium' | 'large';
   camera_url?: string;
   webcam_url?: string;
+}
+
+function loadIosPenScales(): Record<string, 'small_medium' | 'large'> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem('vargon_pen_scales');
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveIosPenScale(penId: string, scale: 'small_medium' | 'large') {
+  if (typeof window === 'undefined' || !penId) return;
+  try {
+    const current = loadIosPenScales();
+    current[penId] = scale;
+    window.localStorage.setItem('vargon_pen_scales', JSON.stringify(current));
+  } catch {}
 }
 
 function formatActionLabel(telemetry: any): { title: string; reason?: string } {
@@ -186,7 +208,7 @@ function getOrCreateIosUserId(): string {
   const loadFarmData = async (penIdOverride?: string) => {
     setIsLoading(true);
     try {
-      const uid = getOrCreateIosUserId();
+      const uid = session?.user?.id || getOrCreateIosUserId();
       const pensRes = await fetch(`${BACKEND_URL}/api/pens?user_id=${encodeURIComponent(uid)}`);
       let activePenId = penIdOverride || currentPenId;
       if (pensRes.ok) {
@@ -211,7 +233,13 @@ function getOrCreateIosUserId(): string {
             list = [starter];
           }
         }
-        setPens(list);
+        const storedScales = loadIosPenScales();
+        setPens(
+          list.map((p: any) => ({
+            ...p,
+            scale: p.scale || storedScales[p.id] || 'large',
+          }))
+        );
         if (!activePenId && list.length > 0) {
           activePenId = list[0].id;
           setCurrentPenId(list[0].id);
@@ -228,8 +256,8 @@ function getOrCreateIosUserId(): string {
         fetch(`${BACKEND_URL}/api/schedules`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
         fetch(`${BACKEND_URL}/api/animals${penQuery ? `?${penQuery}` : ''}`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
         fetch(`${BACKEND_URL}/api/crops${penQuery ? `?${penQuery}` : ''}`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
-        getStaffList().catch(() => []),
-        getStaffAttendanceHistory(10).catch(() => []),
+        getStaffList(uid).catch(() => []),
+        getStaffAttendanceHistory(10, uid).catch(() => []),
       ]);
 
       if (Array.isArray(envRes) && envRes.length > 0) setEnv(envRes[0]);
@@ -957,6 +985,41 @@ function getOrCreateIosUserId(): string {
         )}
 
         {activeTab === 'camera' && (
+          (currentPen?.scale || 'large') !== 'large' ? (
+            <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200/80 space-y-4 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
+                <Lock className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-[16px] font-bold text-slate-900">Giám Sát Hành Động Đang Khóa</h3>
+                <span className="inline-block mt-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                  Quy mô nhỏ, vừa • {currentPen?.name || 'Khu vực hiện tại'}
+                </span>
+                <p className="text-[13px] text-slate-500 mt-2 leading-relaxed">
+                  Tính năng AI giám sát hành động &amp; chấm công chỉ khả dụng cho khu vực <strong>Quy mô lớn</strong>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!currentPenId) return;
+                  saveIosPenScale(currentPenId, 'large');
+                  setPens((prev) => prev.map((p) => (p.id === currentPenId ? { ...p, scale: 'large' } : p)));
+                  try { await supabase.from('pens').update({ scale: 'large' }).eq('id', currentPenId); } catch {}
+                  await fetch(`${BACKEND_URL}/api/pens/${encodeURIComponent(currentPenId)}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ scale: 'large' }),
+                  }).catch(() => {});
+                  showToast('Đã nâng cấp lên Quy mô lớn!');
+                }}
+                className="w-full py-3 rounded-2xl bg-emerald-600 text-white font-bold text-[14px] flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition"
+              >
+                <Building2 className="w-4 h-4" />
+                Nâng cấp lên Quy mô lớn
+              </button>
+            </div>
+          ) : (
           <div className="space-y-3">
             <div className="bg-black/[0.06] p-1 rounded-xl grid grid-cols-3 gap-1">
               {[
@@ -1053,9 +1116,45 @@ function getOrCreateIosUserId(): string {
               </div>
             )}
           </div>
+          )
         )}
 
         {activeTab === 'attendance' && (
+          (currentPen?.scale || 'large') !== 'large' ? (
+            <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200/80 space-y-4 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
+                <Lock className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-[16px] font-bold text-slate-900">Chấm Công Nhân Sự Đang Khóa</h3>
+                <span className="inline-block mt-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                  Quy mô nhỏ, vừa • {currentPen?.name || 'Khu vực hiện tại'}
+                </span>
+                <p className="text-[13px] text-slate-500 mt-2 leading-relaxed">
+                  Tính năng quét khuôn mặt, kiểm tra bảo hộ &amp; chấm công chỉ khả dụng cho khu vực <strong>Quy mô lớn</strong>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!currentPenId) return;
+                  saveIosPenScale(currentPenId, 'large');
+                  setPens((prev) => prev.map((p) => (p.id === currentPenId ? { ...p, scale: 'large' } : p)));
+                  try { await supabase.from('pens').update({ scale: 'large' }).eq('id', currentPenId); } catch {}
+                  await fetch(`${BACKEND_URL}/api/pens/${encodeURIComponent(currentPenId)}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ scale: 'large' }),
+                  }).catch(() => {});
+                  showToast('Đã nâng cấp lên Quy mô lớn!');
+                }}
+                className="w-full py-3 rounded-2xl bg-emerald-600 text-white font-bold text-[14px] flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition"
+              >
+                <Building2 className="w-4 h-4" />
+                Nâng cấp lên Quy mô lớn
+              </button>
+            </div>
+          ) : (
           <div className="space-y-3">
             <div className="bg-white rounded-2xl p-3.5 shadow-sm space-y-2">
               <div className="flex items-center justify-between">
@@ -1095,12 +1194,13 @@ function getOrCreateIosUserId(): string {
               )}
             </div>
           </div>
+          )
         )}
 
         {activeTab === 'manage' && (
           <FeedExtendedModules
             penName={currentPen?.name || 'Toàn Trang Trại'}
-            userId={null}
+            userId={session?.user?.id || getOrCreateIosUserId()}
           />
         )}
 

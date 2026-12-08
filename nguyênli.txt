@@ -1,0 +1,151 @@
+  ================================================================================
+  SƠ ĐỒ NGUYÊN LÍ & KIẾN TRÚC HỆ THỐNG SMART FARM MULTI-PEN & AI VISION
+  (Từ Backend, AI Engines, Cơ Sở Dữ Liệu đến Frontend trên 3 Thiết Bị)
+  ================================================================================
+
+  1. TỔNG QUAN KIẾN TRÚC HỆ THỐNG
+  --------------------------------------------------------------------------------
+  Hệ thống được thiết kế theo mô hình Microservices phân tách rõ ràng giữa:
+  - Tầng Thiết bị đầu cuối / Frontend (3 nền tảng độc lập: Web PC, iOS PWA, Android Native)
+  - Tầng Mạng & Cổng kết nối (LAN / Tailscale Funnel HTTPS & WSS)
+  - Tầng Backend Trung tâm & 2 Dịch vụ AI Thị giác Máy tính độc lập (Ports 8000, 8001, 8002)
+  - Tầng Lưu trữ & AI Nền tảng (Supabase PostgreSQL, SQLite Fallback, Pinecone Vector DB, Google Gemini, FastMCP)
+  - Tầng Phần cứng / IoT & Camera (Cảm biến chuồng trại, Thiết bị chấp hành, IP Cam, Webcam, ESP32)
+
+  2. SƠ ĐỒ NGUYÊN LÍ TỔNG THỂ (END-TO-END ARCHITECTURE DIAGRAM)
+  --------------------------------------------------------------------------------
+
+  +------------------------------------------------------------------------------+
+  |                   TẦNG 1: FRONTEND - 3 THIẾT BỊ NGƯỜI DÙNG                   |
+  +------------------------------------------------------------------------------+
+  |                                                                              |
+  |  [1] WEB DASHBOARD (PC/Laptop)   [2] iOS PWA (iPhone/iPad)  [3] ANDROID APP  |
+  |  Thư mục: frontend/ (Port 3000)  Thư mục: pwa-ios/ (3001)   Thư mục: android/|
+  |  - Next.js 14 + React 18         - Next.js 14 + Tailwind    - Kotlin Native  |
+  |  - TypeScript + Tailwind CSS     - Safari PWA (manifest.json- Jetpack Compose|
+  |  - Chart.js + Route /ios           + Service Worker sw.js)  - Material 3     |
+  |  - Đầy đủ tính năng quản trị     - 4 Tab tối ưu cảm ứng     - MVVM Clean Arch|
+  |                                                                              |
+  +---------------+-------------------------------+------------------------------+
+                  |                               |
+                  |   HTTP REST / SSE Streaming / WebSocket (WSS/WS)
+                  |   (LAN: localhost/IP  |  Internet: Tailscale Funnel HTTPS)
+                  v                               v
+  +------------------------------------------------------------------------------+
+  |                   TẦNG 2: CỔNG KẾT NỐI & ĐỊNH TUYẾN MẠNG                     |
+  |  - Tailscale Funnel:                                                         |
+  |      * :8443  ---> Backend Chính (Port 8000)                                 |
+  |      * :10000 ---> AI Khuôn Mặt & Bảo Hộ (Port 8001)                         |
+  |      * :443   ---> AI Hành Vi & Luồng Máy Quay (Port 8002)                   |
+  +---------------+-----------------------+-----------------------+--------------+
+                  |                       |                       |
+                  v                       v                       v
+  +-------------------------------+ +-------------------+ +----------------------+
+  | BACKEND CHÍNH (Port 8000)     | | AI FACE & BẢO HỘ  | | AI HÀNH VI & CAMERA  |
+  | Thư mục: app/                 | | (Port 8001)       | | (Port 8002)          |
+  |-------------------------------| |-------------------| |----------------------|
+  | - FastAPI (app/main.py)       | | standalone_ai_    | | action_vision_api/   |
+  | - WebSocket /ws               | | engine/           | | main.py              |
+  |   (ws_manager)                | | - api_server.py   | | - MultiCameraManager |
+  | - FastMCP (mcp/mcp_server.py) | | - YuNet + SFace   | | - MediaPipe Pose     |
+  | - Gemini Agent + SSE Stream   | |   (128D Embedding)| |   Landmarker + FSM   |
+  | - Pinecone RAG (rag_service)  | | - Anti-Spoofing   | | - Gemini Vision      |
+  | - Watcher 24/7 (chu kỳ 15s)   | |   (MiniFASNet)    | |   xác thực hành vi   |
+  | - Newsfeed Service            | | - Uniform Checker | | - WS /ws/video_feed  |
+  | - APScheduler (07:00 sáng)    | | - WS /api/v1/     | |   (cơ chế ack = 2)   |
+  | - Repositories (12 module)    | |   camera/ws       | | - esp32_validation   |
+  +-------+---------------+-------+ +---------+---------+ +----------+-----------+
+          |               |                   |                      ^
+          |               |                   v                      |
+          |               |         +-------------------+            |
+          |               |         | known_faces/      |            |
+          |               |         | (Ảnh 3 góc mặt)   |            |
+          |               |         +-------------------+            |
+          v               v                                          |
+  +-------------------------------------+              +-------------+-----------+
+  | TẦNG 4: DỮ LIỆU & AI ĐÁM MÂY        |              | TẦNG 5: PHẦN CỨNG / IOT |
+  |-------------------------------------|              |-------------------------|
+  | - Supabase (PostgreSQL + Auth + RLS)|              | - Cảm biến chuồng trại  |
+  |   (schema.sql / database.sql)       |              |   (Nhiệt độ, Độ ẩm, Mùi)|
+  | - SQLite Fallback (smart_farm.db)   |              | - Thiết bị IoT (Quạt,   |
+  | - Pinecone VectorStore (1024D)      |              |   Đèn sưởi, Phun sương) |
+  | - Google Gemini API                 |              | - IP Cam (HTTP MJPEG /  |
+  |   (Chat, Vision, Embeddings 1024D)  |              |   RTSP) & Webcam USB    |
+  +-------------------------------------+              +-------------------------+
+
+
+  3. NGUYÊN LÍ HOẠT ĐỘNG CHI TIẾT TỪNG TẦNG
+  --------------------------------------------------------------------------------
+
+  3.1. Tầng Backend Chính (`app/` - Port 8000)
+  Đây là bộ não điều phối trung tâm của toàn hệ thống:
+  - Giao tiếp REST API & SSE: Tiếp nhận yêu cầu từ 3 thiết bị frontend (`/api/pens`, `/api/dashboard`, `/api/newsfeed`, `/api/devices/control`, `/api/staff/*`, `/api/diagnose/base64`, `/api/chat`, `/api/chat/stream`).
+  - Đồng bộ Realtime (`app/api/websocket_manager.py` qua `WS /ws`): Khi có bất kỳ thay đổi nào (bật/tắt thiết bị, cảnh báo môi trường, bản tin mới, chấm công nhân viên, chuyển chuồng vật nuôi, tin nhắn chat), server phát sự kiện (`newsfeed_update`, `device_update`, `alert`, `morning_briefing`, `staff_checkin`, `animal_transfer`, `chat_message`) đồng thời tới cả 3 thiết bị Web, iOS và Android.
+  - Giám sát tự động 24/7 (`app/background/watcher.py`): Chạy vòng lặp nền mỗi 15 giây để đọc dữ liệu cảm biến từng chuồng/vườn. Nếu vượt ngưỡng (nóng, lạnh, khô, mùi hôi cao), hệ thống tự động kích hoạt thiết bị ứng phó (quạt, đèn sưởi, phun sương) và đẩy cảnh báo lên bản tin.
+  - Bản tin trực tiếp & Lập lịch (`newsfeed_service.py`, `scheduler.py`): Tổng hợp sự cố theo mức độ ưu tiên (`critical` -> `warning` -> `info`) kèm nút thao tác nhanh; tự động tạo bản tin sáng lúc 07:00 hàng ngày bằng Gemini AI.
+  - Trợ lý AI & Chẩn đoán bệnh (`agent_service.py`, `rag_service.py`, `mcp/mcp_server.py`):
+    * Kết nối Google Gemini với các Tool của FastMCP để truy vấn dữ liệu chuồng trại, kho vật tư, lịch trình.
+    * Chẩn đoán bệnh qua ảnh: Kết hợp Gemini Multimodal + Pinecone VectorStore (Gemini Embeddings 1024D) để tra cứu phác đồ điều trị chuẩn xác.
+  - Tầng Truy cập Dữ liệu (`app/db/repositories/`): Sử dụng Repository Pattern tách biệt truy vấn cho `pens`, `devices`, `animals`, `crops`, `env_logs`, `inventory`, `feed_logs`, `schedules`, `alerts`, `chat_history`, `staff`, `office`. Lưu trữ chính trên Supabase (PostgreSQL + RLS) và tự động dự phòng (fallback) sang SQLite (`smart_farm.db`) khi cần.
+
+  3.2. Tầng AI Khuôn Mặt & Đồ Bảo Hộ (`standalone_ai_engine/` - Port 8001)
+  Hoạt động độc lập, được Backend chính (`app/services/face_service.py`) và các Frontend gọi tới khi điểm danh/ra vào:
+  - Quy trình kiểm tra 2 bước:
+    * Bước 1 (Nhận diện & Chống giả mạo): Dùng YuNet phát hiện khuôn mặt, SFace trích xuất vector đặc trưng 128 chiều (128D) so khớp với ảnh 3 góc (Thẳng, Nghiêng Trái, Nghiêng Phải) trong `known_faces/`; kết hợp MiniFASNet (`anti_spoofing.py`) để chặn ảnh chụp/màn hình giả mạo.
+    * Bước 2 (Kiểm tra bảo hộ): `person_detector.py`, `uniform_checker.py`, `uniform_color_analyzer.py` kiểm tra nhân viên có đeo khẩu trang, mặc đúng màu áo/quần bảo hộ trước khi cho phép chấm công vào/tan ca.
+  - Phát luồng camera trực tiếp có khung nhận diện qua WebSocket `/api/v1/camera/ws`.
+
+  3.3. Tầng AI Hành Vi & Luồng Máy Quay (`action_vision_api/` - Port 8002)
+  Xử lý video thời gian thực cho từng khu vực chuồng/vườn qua `MultiCameraManager`:
+  - Chặng 1 (Camera -> Server): Thu nhận luồng HTTP MJPEG (hỗ trợ chuẩn hóa URL IP Cam và fallback đọc stream bằng `requests`) hoặc RTSP/RTMP (`rtsp_transport;tcp`), và Webcam cục bộ.
+  - Chặng 2 (Server -> 3 Thiết bị Frontend): Phát khung hình JPEG nhị phân qua WebSocket `/ws/video_feed?target_id=...&stream_type=...` với cơ chế kiểm soát luồng `"ack"` (`max_in_flight = 2`) giúp giảm độ trễ tối đa trên cả Web, iOS và Android.
+  - Nhận diện hành vi thông minh: Dùng MediaPipe Pose Landmarker (`pose_landmarker_lite.task`) + Máy trạng thái hữu hạn (FSM) để lọc bỏ khung hình tĩnh, chỉ gửi khung hình có chuyển động đáng kể lên Gemini Vision xác thực hành vi (cho ăn, tưới nước, bón phân...).
+
+
+  4. NGUYÊN LÍ KẾT NỐI CỦA FRONTEND TRÊN 3 THIẾT BỊ
+  --------------------------------------------------------------------------------
+
+  4.1. Thiết bị 1: Web Dashboard (PC / Laptop) - `frontend/` (Port 3000)
+  - Công nghệ: Next.js 14 (App Router), React 18, TypeScript 5, Tailwind CSS 3, Chart.js.
+  - Giao tiếp dữ liệu:
+    * Gọi REST API & SSE Streaming tới Port 8000 (hoặc Tailscale `:8443`).
+    * Kết nối trực tiếp tới Port 8001 (điểm danh khuôn mặt/bảo hộ) và Port 8002 (luồng video AI hành vi).
+    * Mở WebSocket `/ws` để cập nhật realtime cảm biến, bản tin, trạng thái thiết bị IoT.
+  - Đặc điểm: Giao diện quản trị đầy đủ nhất cho màn hình lớn (biểu đồ Chart.js, bảng quản lý đàn/vụ mùa, kho vật tư, chat AI hỗ trợ dán ảnh Ctrl+V, cấu hình camera chuồng trại) và tích hợp sẵn route `/ios` cho trình duyệt di động.
+
+  4.2. Thiết bị 2: iPhone / iPad (iOS PWA) - `pwa-ios/` (Port 3001)
+  - Công nghệ: Next.js 14, Tailwind CSS, Web App Manifest (`public/manifest.json`) & Service Worker (`public/sw.js`).
+  - Cơ chế cấu hình mạng động (`pwa-ios/lib/api.ts`):
+    * Nếu chạy trên `localhost` / `127.0.0.1`: tự trỏ về `http://localhost:8000`, `8001`, `8002`.
+    * Nếu truy cập từ iPhone/iPad qua mạng ngoài: tự động chuyển sang địa chỉ Tailscale Funnel HTTPS/WSS (`:8443`, `:10000`, `:443`) hoặc biến môi trường `NEXT_PUBLIC_*`.
+  - Giao tiếp dữ liệu:
+    * Kết nối Supabase Auth trực tiếp qua `pwa-ios/lib/supabase.ts`.
+    * Dùng `WebSocketStreamPlayer.tsx` nhận khung hình nhị phân từ `/ws/video_feed` (8002) và `/api/v1/camera/ws` (8001) với cơ chế gửi `ack` tương thích Safari iOS.
+    * Tối ưu hóa thành 4 tab gọn nhẹ (`IosFarmOperations`, `IosAttendanceTab`, `IosManageModules`, `IosEnvChart`, `QrScannerModal`), có thể "Thêm vào màn hình chính" hoạt động như ứng dụng gốc.
+
+  4.3. Thiết bị 3: Điện thoại / Tablet Android (Android Native) - `android/`
+  - Công nghệ: Kotlin + Jetpack Compose (Material 3, phong cách Organic Biophilic), kiến trúc Clean Architecture + MVVM.
+  - Cấu trúc luồng dữ liệu:
+    * `ApiConfig.kt`: Lưu cấu hình URL của 3 server Backend/AI và Supabase Key.
+    * `FarmApiService.kt` (Retrofit) & `SupabaseRestClient.kt`: Gọi REST API tới Backend (8000), AI Face (8001), AI Action (8002) và Supabase.
+    * `FarmWebSocketManager.kt` (OkHttp WebSocket): Duy trì kết nối liên tục tới `/ws` để nhận cảnh báo khẩn cấp, rung phản hồi (Haptic) và phát âm thanh cảnh báo khi vi khí hậu vượt ngưỡng.
+    * `FarmRepository.kt` -> `FarmViewModel.kt` (StateFlow): Hợp nhất dữ liệu từ API, Supabase và WebSocket rồi đẩy xuống UI Compose (`HomeScreen`, `LivestockCropsScreen`, `AttendanceScreen`, `CameraActionScreen`, `InventoryScreen`, `AIChatScreen`, `AuthScreen`).
+    * Hỗ trợ phần cứng thiết bị: Dùng CameraX chụp ảnh điểm danh/chẩn đoán bệnh và hỗ trợ Chế độ Dùng Thử (Demo Mode).
+
+
+  5. LUỒNG DỮ LIỆU ĐỒNG BỘ LIÊN THIẾT BỊ (CROSS-DEVICE SYNC FLOW)
+  --------------------------------------------------------------------------------
+  Ví dụ 1: Khi cảm biến chuồng Heo báo nhiệt độ vượt ngưỡng 35°C:
+    1. Cảm biến gửi log -> `app/` (8000) ghi vào `env_logs` (Supabase).
+    2. `watcher.py` phát hiện vượt ngưỡng -> Tự động bật Quạt (`devices` state = ON) + tạo cảnh báo `critical` trong `newsfeed_service.py`.
+    3. `ws_manager` phát broadcast sự kiện `alert`, `device_update`, `newsfeed_update` qua `WS /ws`.
+    4. Cả 3 thiết bị (Web PC, iOS PWA, Android Native) nhận sự kiện đồng thời trong < 1 giây:
+      - Web PC: Nháy viền đỏ Story chuồng + hiện băng cảnh báo + cập nhật biểu đồ.
+      - iOS PWA: Cập nhật bản tin trực tiếp + trạng thái nút Quạt chuyển sang BẬT.
+      - Android App: Hiện `EmergencyAlertBanner` đỏ + rung/còi cảnh báo.
+
+  Ví dụ 2: Khi người dùng bấm tắt/bật thiết bị trên Android hoặc iOS:
+    1. App gửi `POST /api/devices/control` tới Backend (8000).
+    2. Backend cập nhật trạng thái vào Supabase + phát lệnh tới thiết bị IoT + broadcast `device_update` qua `WS /ws`.
+    3. Hai thiết bị còn lại (Web PC và thiết bị kia) lập tức cập nhật trạng thái nút bấm giống nhau mà không cần tải lại trang.
+  ================================================================================

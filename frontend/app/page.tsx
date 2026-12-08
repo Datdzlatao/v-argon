@@ -29,6 +29,7 @@ import MessengerChatBubble from '../components/MessengerChatBubble';
 import LandingIntro from '../components/LandingIntro';
 import {
   ModalAddPen,
+  PenScale,
   ModalConfigCamera,
   ModalAddDevice,
   ModalAddAnimal,
@@ -40,7 +41,7 @@ import {
   ModalCropTracking,
   ModalCropCare,
 } from '../components/Modals';
-import { ShieldAlert, Sparkles, Sprout, ArrowRight, Home as HomeIcon, LayoutGrid, Briefcase } from 'lucide-react';
+import { ShieldAlert, Sparkles, Sprout, ArrowRight, Home as HomeIcon, LayoutGrid, Briefcase, Lock, Video, UserCheck, Building2 } from 'lucide-react';
 import {
   OperationLog,
   OperationActionType,
@@ -50,6 +51,28 @@ import {
 } from '../lib/operation-logs';
 
 const DEMO_USER_STORAGE_KEY = 'vargon_demo_user_id';
+const PEN_SCALE_STORAGE_KEY = 'vargon_pen_scales';
+
+function loadPenScales(): Record<string, PenScale> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(PEN_SCALE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePenScale(penId: string, scale: PenScale) {
+  if (typeof window === 'undefined' || !penId) return;
+  try {
+    const current = loadPenScales();
+    current[penId] = scale;
+    window.localStorage.setItem(PEN_SCALE_STORAGE_KEY, JSON.stringify(current));
+  } catch {}
+}
 
 function getOrCreateDemoUserId(): string {
   if (typeof window === 'undefined') return '00000000-0000-4000-8000-000000000000';
@@ -233,6 +256,20 @@ export default function Home() {
     }
   };
 
+  const handleUpgradePenScale = async (penId: string) => {
+    savePenScale(penId, 'large');
+    setPens((prev) =>
+      prev.map((p) => (p.id === penId ? { ...p, scale: 'large' } : p))
+    );
+    try {
+      await supabase.from('pens').update({ scale: 'large' }).eq('id', penId);
+    } catch {}
+    try {
+      await updatePenMetadataAPI(penId, { scale: 'large' });
+    } catch {}
+    showRealtimeNotification('pens', 'Đã nâng cấp lên Quy mô lớn — Mở khóa Giám sát hành động & Chấm công!');
+  };
+
   // Target item for detailed modal views
   const [selectedAnimalId, setSelectedAnimalId] = useState('');
   const [animalHealthLogs, setAnimalHealthLogs] = useState<any[]>([]);
@@ -407,13 +444,18 @@ export default function Home() {
       .order('id');
 
     if (data && data.length > 0) {
-      setPens((prev) => (JSON.stringify(prev) === JSON.stringify(data) ? prev : data));
-      userPenIdsRef.current = new Set(data.map((p: any) => String(p.id).trim().toLowerCase()));
+      const storedScales = loadPenScales();
+      const enrichedPens = data.map((p: any) => ({
+        ...p,
+        scale: p.scale || storedScales[p.id] || 'large',
+      }));
+      setPens((prev) => (JSON.stringify(prev) === JSON.stringify(enrichedPens) ? prev : enrichedPens));
+      userPenIdsRef.current = new Set(enrichedPens.map((p: any) => String(p.id).trim().toLowerCase()));
       const currentSelected = currentPenIdRef.current;
-      const exists = data.some(
+      const exists = enrichedPens.some(
         (p: any) => String(p.id).trim().toLowerCase() === String(currentSelected).trim().toLowerCase()
       );
-      const activeId = exists ? currentSelected : data[0].id;
+      const activeId = exists ? currentSelected : enrichedPens[0].id;
       if (currentPenIdRef.current !== activeId) {
         setCurrentPenId(activeId);
         currentPenIdRef.current = activeId;
@@ -435,9 +477,15 @@ export default function Home() {
         id: defaultPenId,
         name: defaultPenName,
         type: currentModeRef.current,
+        scale: 'large' as PenScale,
         user_id: userId,
       };
-      await supabase.from('pens').insert([starterPen]);
+      const { error: starterErr } = await supabase.from('pens').insert([starterPen]);
+      if (starterErr) {
+        const { scale: _ignored, ...starterBase } = starterPen;
+        await supabase.from('pens').insert([starterBase]);
+      }
+      savePenScale(starterPen.id, 'large');
       setPens([starterPen]);
       userPenIdsRef.current = new Set([starterPen.id.trim().toLowerCase()]);
       setCurrentPenId(starterPen.id);
@@ -1162,6 +1210,15 @@ export default function Home() {
             <span className="font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
               {currentPen.name}
             </span>
+            <span
+              className={`font-semibold px-2 py-1 rounded-lg border text-[11px] ${
+                (currentPen?.scale || 'large') === 'large'
+                  ? 'bg-teal-50 text-teal-800 border-teal-200'
+                  : 'bg-slate-100 text-slate-600 border-slate-200'
+              }`}
+            >
+              {(currentPen?.scale || 'large') === 'large' ? 'Quy mô lớn' : 'Quy mô nhỏ, vừa'}
+            </span>
           </div>
         </div>
       </div>
@@ -1366,25 +1423,93 @@ export default function Home() {
                 />
               </div>
 
-              {/* F. Camera Giám Sát & AI Action Tracking */}
-              <div id="section-camera">
-                <FeedPenCamera
-                  currentPenId={currentPenId}
-                  penName={currentPen.name}
-                  penCameraUrl={currentPen.camera_url}
-                  penWebcamUrl={currentPen.webcam_url}
-                  currentMode={currentMode}
-                  onOpenConfigCamera={() => setModalOpen({ ...modalOpen, configCamera: true })}
-                  onNotification={(title, desc) => showRealtimeNotification('action_vision', desc)}
-                />
-              </div>
+              {/* F & G. Camera Giám Sát Hành Động & Chấm Công (Mở khóa ở Quy mô lớn) */}
+              {(currentPen?.scale || 'large') === 'large' ? (
+                <>
+                  <div id="section-camera">
+                    <FeedPenCamera
+                      currentPenId={currentPenId}
+                      penName={currentPen.name}
+                      penCameraUrl={currentPen.camera_url}
+                      penWebcamUrl={currentPen.webcam_url}
+                      currentMode={currentMode}
+                      onOpenConfigCamera={() => setModalOpen({ ...modalOpen, configCamera: true })}
+                      onNotification={(title, desc) => showRealtimeNotification('action_vision', desc)}
+                    />
+                  </div>
 
-              {/* G. Staff Attendance & Face Scan */}
-              <FeedStaffAttendance
-                currentPenId={currentPenId}
-                penName={currentPen.name}
-                onNotification={(title, desc) => showRealtimeNotification('staff', desc)}
-              />
+                  <FeedStaffAttendance
+                    currentPenId={currentPenId}
+                    penName={currentPen.name}
+                    userId={activeUserId}
+                    onNotification={(title, desc) => showRealtimeNotification('staff', desc)}
+                  />
+                </>
+              ) : (
+                <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 sm:p-6">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+                    <div className="flex items-start gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
+                        <Lock className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                            Tính Năng Nâng Cao Đang Khóa
+                          </h3>
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                            Quy mô nhỏ, vừa
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          Khu vực <strong className="text-slate-700">{currentPen.name}</strong> đang sử dụng gói tiêu chuẩn. Chọn <strong className="text-emerald-700">Quy mô lớn</strong> để mở khóa thêm 2 tính năng AI bên dưới.
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleUpgradePenScale(currentPenId)}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-sm transition whitespace-nowrap cursor-pointer shrink-0"
+                    >
+                      <Building2 className="w-3.5 h-3.5" />
+                      Nâng cấp lên Quy mô lớn
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 mt-4">
+                    <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-4 flex items-start gap-3">
+                      <div className="w-9 h-9 rounded-lg bg-white border border-slate-200 text-slate-400 flex items-center justify-center shrink-0">
+                        <Video className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-bold text-slate-800">Giám sát hành động</span>
+                          <Lock className="w-3 h-3 text-slate-400" />
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                          Phân tích luồng camera trực tiếp, nhận diện hành vi chăm sóc &amp; cảnh báo bất thường theo thời gian thực.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-4 flex items-start gap-3">
+                      <div className="w-9 h-9 rounded-lg bg-white border border-slate-200 text-slate-400 flex items-center justify-center shrink-0">
+                        <UserCheck className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-bold text-slate-800">Chấm công nhân sự</span>
+                          <Lock className="w-3 h-3 text-slate-400" />
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                          Quét khuôn mặt, kiểm tra đồ bảo hộ và tự động ghi nhận lịch sử chấm công ra/vào tại chuồng nuôi.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* H. Inventory Feed Post */}
               <div id="section-inventory">
@@ -1430,9 +1555,10 @@ export default function Home() {
       <ModalAddPen
         isOpen={modalOpen.addPen}
         onClose={() => setModalOpen({ ...modalOpen, addPen: false })}
-        onAdd={async (type, id, name, cameraUrl, webcamUrl) => {
+        onAdd={async (type, id, name, scale, cameraUrl, webcamUrl) => {
           const userId = activeUserIdRef.current;
-          const newPen = {
+          savePenScale(id, scale);
+          const basePen = {
             id,
             name,
             type,
@@ -1440,10 +1566,18 @@ export default function Home() {
             webcam_url: webcamUrl || '0',
             ...(userId ? { user_id: userId } : {})
           };
+          const newPen = { ...basePen, scale };
           setPens((prev) => [...prev, newPen]);
           try {
-            await supabase.from('pens').insert([newPen]);
-          } catch {}
+            const { error } = await supabase.from('pens').insert([newPen]);
+            if (error) {
+              await supabase.from('pens').insert([basePen]);
+            }
+          } catch {
+            try {
+              await supabase.from('pens').insert([basePen]);
+            } catch {}
+          }
           try {
             await fetch(`${BACKEND_URL}/api/pens`, {
               method: 'POST',
@@ -1457,7 +1591,8 @@ export default function Home() {
           currentPenIdRef.current = id;
           await fetchPens();
           await loadPenData(id);
-          showRealtimeNotification('pens', `Đã tạo khu vực mới: ${name}`);
+          const scaleLabel = scale === 'large' ? 'Quy mô lớn' : 'Quy mô nhỏ, vừa';
+          showRealtimeNotification('pens', `Đã tạo khu vực mới: ${name} (${scaleLabel})`);
         }}
       />
 

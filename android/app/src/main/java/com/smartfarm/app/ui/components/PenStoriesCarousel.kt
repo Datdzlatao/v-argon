@@ -231,10 +231,11 @@ fun PenStoriesCarousel(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Mã: ${pen.id}",
+                            text = if (pen.isLargeScale) "Quy mô lớn" else "Nhỏ, vừa",
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 9.sp,
-                            color = FarmTextMutedLight
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (pen.isLargeScale) FarmPrimary else FarmTextMutedLight
                         )
                     }
                 }

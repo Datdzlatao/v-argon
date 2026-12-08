@@ -10,11 +10,18 @@ data class Pen(
     @SerializedName("id") val id: String,
     @SerializedName("name") val name: String,
     @SerializedName("type") val type: String = "livestock", // "livestock" | "cultivation" | "crops"
+    @SerializedName("scale") val scale: String? = "large", // "small_medium" | "large"
     @SerializedName("user_id") val userId: String? = null,
     @SerializedName("camera_url") val cameraUrl: String? = null,
     @SerializedName("webcam_url") val webcamUrl: String? = "0",
     val hasAlert: Boolean = false
-)
+) {
+    val effectiveScale: String
+        get() = if (scale.isNullOrBlank()) "large" else scale
+
+    val isLargeScale: Boolean
+        get() = effectiveScale == "large"
+}
 
 data class Device(
     @SerializedName("id") val id: String,
@@ -145,7 +152,8 @@ data class Staff(
     @SerializedName("role") val role: String? = "Kỹ thuật viên",
     @SerializedName("pen_id") val penId: String? = null,
     @SerializedName("phone") val phone: String? = null,
-    @SerializedName("avatar_url") val avatarUrl: String? = null
+    @SerializedName("avatar_url") val avatarUrl: String? = null,
+    @SerializedName("user_id") val userId: String? = null
 )
 
 data class AttendanceRecord(
@@ -158,7 +166,8 @@ data class AttendanceRecord(
     @SerializedName("confidence") val confidence: Double = 0.98,
     @SerializedName("is_real") val isReal: Boolean = true,
     @SerializedName("note") val note: String? = null,
-    @SerializedName("created_at") val createdAt: String? = null
+    @SerializedName("created_at") val createdAt: String? = null,
+    @SerializedName("user_id") val userId: String? = null
 )
 
 data class UniformInspectionResult(

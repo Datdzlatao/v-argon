@@ -206,7 +206,7 @@ async def run_end_of_day_office_summary(
     staff_repo = StaffRepository()
     staff_map: dict[str, dict[str, Any]] = {}
     try:
-        for s in staff_repo.list_all():
+        for s in staff_repo.list_all(user_id=user_id):
             sid = str(s.get("id") or "").strip()
             if sid:
                 staff_map[sid] = s
@@ -216,7 +216,7 @@ async def run_end_of_day_office_summary(
     att_logs: list[dict[str, Any]] = []
     try:
         # Fetch wider window and filter accurately in VN_TZ
-        att_logs = staff_repo.get_attendance_history(limit=200)
+        att_logs = staff_repo.get_attendance_history(limit=200, user_id=user_id)
     except Exception as e:
         logger.warning(f"Office agent could not read staff_attendance: {e}")
 

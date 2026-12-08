@@ -18,7 +18,13 @@ import {
   Scissors,
   ShieldCheck,
   Activity,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Lock,
+  Sparkles,
+  Video,
+  UserCheck,
+  Home,
+  Building2
 } from 'lucide-react';
 import { exportTableToExcel } from '../lib/export-excel';
 import { Line } from 'react-chartjs-2';
@@ -83,6 +89,8 @@ function ModalWrapper({ isOpen, onClose, title, icon, children }: ModalWrapperPr
 // ==========================================
 // 1. Modal Thêm Khu Vực / Chuồng
 // ==========================================
+export type PenScale = 'small_medium' | 'large';
+
 export function ModalAddPen({
   isOpen,
   onClose,
@@ -90,9 +98,17 @@ export function ModalAddPen({
 }: {
   isOpen: boolean;
   onClose: () => void;
-  onAdd: (type: string, id: string, name: string, cameraUrl?: string, webcamUrl?: string) => Promise<void>;
+  onAdd: (
+    type: string,
+    id: string,
+    name: string,
+    scale: PenScale,
+    cameraUrl?: string,
+    webcamUrl?: string
+  ) => Promise<void>;
 }) {
   const [type, setType] = useState('livestock');
+  const [scale, setScale] = useState<PenScale>('small_medium');
   const [id, setId] = useState('');
   const [name, setName] = useState('');
   const [cameraUrl, setCameraUrl] = useState('');
@@ -101,7 +117,8 @@ export function ModalAddPen({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!id || !name) return alert('Vui lòng điền đủ mã và tên khu vực');
-    await onAdd(type, id, name, cameraUrl.trim() || undefined, webcamUrl.trim() || '0');
+    await onAdd(type, id, name, scale, cameraUrl.trim() || undefined, webcamUrl.trim() || '0');
+    setScale('small_medium');
     setId('');
     setName('');
     setCameraUrl('');
@@ -122,6 +139,81 @@ export function ModalAddPen({
             <option value="livestock">🐖 Chuồng Trại Chăn Nuôi</option>
             <option value="cultivation">🌿 Vườn Canh Tác / Nhà Màng Trồng Trọt</option>
           </select>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-fb-muted mb-1.5">
+            Quy Mô {type === 'livestock' ? 'Chuồng Nuôi' : 'Khu Vườn'}
+          </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setScale('small_medium')}
+              className={`text-left p-3 rounded-xl border transition cursor-pointer ${
+                scale === 'small_medium'
+                  ? 'border-emerald-600 bg-emerald-50/80 ring-2 ring-emerald-500/20'
+                  : 'border-fb-divider bg-fb-bg hover:border-slate-300'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1.5 mb-1">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                  <Home className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  Quy mô nhỏ, vừa
+                </span>
+                <span
+                  className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${
+                    scale === 'small_medium' ? 'border-emerald-600 bg-emerald-600' : 'border-slate-300 bg-white'
+                  }`}
+                >
+                  {scale === 'small_medium' && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-snug">
+                Cảm biến môi trường, quản lý đàn nuôi &amp; kho vật tư cơ bản.
+              </p>
+              <div className="mt-2 inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 bg-white/80 px-2 py-0.5 rounded-md border border-slate-200">
+                <Lock className="w-2.5 h-2.5" />
+                Không gồm AI hành động &amp; chấm công
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setScale('large')}
+              className={`text-left p-3 rounded-xl border transition cursor-pointer ${
+                scale === 'large'
+                  ? 'border-emerald-600 bg-gradient-to-br from-emerald-50 to-teal-50/80 ring-2 ring-emerald-500/20'
+                  : 'border-fb-divider bg-fb-bg hover:border-slate-300'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1.5 mb-1">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                  <Building2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  Quy mô lớn
+                </span>
+                <span
+                  className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${
+                    scale === 'large' ? 'border-emerald-600 bg-emerald-600' : 'border-slate-300 bg-white'
+                  }`}
+                >
+                  {scale === 'large' && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-snug">
+                Đầy đủ tính năng tiêu chuẩn và mở khóa thêm 2 tính năng AI:
+              </p>
+              <div className="mt-2 flex flex-wrap gap-1">
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-100/90 px-2 py-0.5 rounded-md border border-emerald-200">
+                  <Video className="w-2.5 h-2.5" />
+                  Giám sát hành động
+                </span>
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-teal-800 bg-teal-100/90 px-2 py-0.5 rounded-md border border-teal-200">
+                  <UserCheck className="w-2.5 h-2.5" />
+                  Chấm công
+                </span>
+              </div>
+            </button>
+          </div>
         </div>
 
         <div>

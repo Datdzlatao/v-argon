@@ -55,6 +55,7 @@ import WebSocketStreamPlayer from './WebSocketStreamPlayer';
 interface FeedStaffAttendanceProps {
   currentPenId: string;
   penName: string;
+  userId?: string | null;
   onNotification?: (title: string, desc: string) => void;
 }
 
@@ -65,6 +66,7 @@ const FIXED_UNIFORM_RULE = -1;
 export default function FeedStaffAttendance({
   currentPenId,
   penName,
+  userId,
   onNotification,
 }: FeedStaffAttendanceProps) {
   // Quy trình 2 bước bắt buộc:
@@ -147,18 +149,19 @@ export default function FeedStaffAttendance({
   useEffect(() => {
     fetchInitialData();
     checkEngine();
-  }, [currentPenId]);
+  }, [currentPenId, userId]);
 
   // Lắng nghe thay đổi trực tiếp từ Supabase bảng staff_attendance theo thời gian thực
   useEffect(() => {
+    if (!userId) return;
     const channel = supabase
-      .channel('staff_attendance_realtime_feed')
+      .channel(`staff_attendance_realtime_feed_${userId}`)
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'staff_attendance' },
+        { event: '*', schema: 'public', table: 'staff_attendance', filter: `user_id=eq.${userId}` },
         async () => {
           try {
-            const logs = await getStaffAttendanceHistory(20);
+            const logs = await getStaffAttendanceHistory(20, userId);
             setAttendanceLogs(logs);
           } catch (e) {}
         }
@@ -168,7 +171,7 @@ export default function FeedStaffAttendance({
     return () => {
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [userId]);
 
   const checkEngine = async () => {
     const health = await getVisionHealth();
@@ -179,8 +182,8 @@ export default function FeedStaffAttendance({
     setIsLoading(true);
     try {
       const [staffs, logs] = await Promise.all([
-        getStaffList(),
-        getStaffAttendanceHistory(20)
+        getStaffList(userId),
+        getStaffAttendanceHistory(20, userId)
       ]);
       setStaffList(staffs);
       if (staffs.length > 0 && !selectedStaffId) {
@@ -308,7 +311,8 @@ export default function FeedStaffAttendance({
         checkType,
         confidence: staff.confidence,
         isReal: staff.isReal,
-        note: noteMsg
+        note: noteMsg,
+        userId,
       });
 
       playSuccessChime();
@@ -324,7 +328,7 @@ export default function FeedStaffAttendance({
         onNotification('Vào Ca Thành Công', `🎉 ${staff.staffName} (${staff.staffId}) đã hoàn tất quy trình an toàn sinh học!`);
       }
 
-      getStaffAttendanceHistory(20).then(setAttendanceLogs).catch(() => {});
+      getStaffAttendanceHistory(20, userId).then(setAttendanceLogs).catch(() => {});
 
       // Tự động đếm ngược 6 giây sẵn sàng cho nhân sự tiếp theo
       let count = 6;
@@ -352,7 +356,7 @@ export default function FeedStaffAttendance({
     } finally {
       setIsFinalizingCheckin(false);
     }
-  }, [currentPenId, checkType, playSuccessChime, onNotification, isFinalizingCheckin]);
+  }, [currentPenId, checkType, playSuccessChime, onNotification, isFinalizingCheckin, userId]);
 
   // ─────────────────────────────────────────────────────────────
   // SERVER CAMERA AI REAL-TIME TELEMETRY POLLING LOOP
@@ -474,7 +478,8 @@ export default function FeedStaffAttendance({
         checkType,
         confidence: 1.0,
         isReal: true,
-        note: `Chấm công thủ công dự phòng`
+        note: `Chấm công thủ công dự phòng`,
+        userId,
       });
 
       const typeLabel = checkType === 'check_in' ? 'Vào ca' : 'Tan ca';
@@ -485,7 +490,7 @@ export default function FeedStaffAttendance({
         onNotification('Chấm Công Nhân Sự', msg);
       }
 
-      const updatedLogs = await getStaffAttendanceHistory(20);
+      const updatedLogs = await getStaffAttendanceHistory(20, userId);
       setAttendanceLogs(updatedLogs);
     } catch (err: any) {
       setStatusMessage({
@@ -505,7 +510,7 @@ export default function FeedStaffAttendance({
     setStatusMessage(null);
 
     try {
-      const res = await checkInStaffUpload(file, currentPenId || '123', checkType);
+      const res = await checkInStaffUpload(file, currentPenId || '123', checkType, undefined, userId);
       const staffName = res.attendance?.staff_name || 'Nhân sự';
       const staffId = res.attendance?.staff_id || selectedStaffId;
 
@@ -649,6 +654,12 @@ export default function FeedStaffAttendance({
     setEnrollModalMsg(null);
 
     try {
+      let resolvedUserId = userId;
+      if (!resolvedUserId) {
+        const { data: { user } } = await supabase.auth.getUser();
+        resolvedUserId = user?.id || null;
+      }
+
       const resolvedId = /^\d+$/.test(enrollStaffId.trim())
         ? enrollStaffId.trim()
         : await getNextStaffNumericId();
@@ -658,6 +669,7 @@ export default function FeedStaffAttendance({
         staffName: enrollStaffName,
         role: enrollRole,
         penId: enrollPenId || currentPenId || '123',
+        userId: resolvedUserId,
         fileThang: enrollFileThang,
         fileNghiengTrai: enrollFileTrai,
         fileNghiengPhai: enrollFilePhai

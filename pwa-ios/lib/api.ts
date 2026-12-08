@@ -51,6 +51,7 @@ export interface PenItem {
   id: string;
   name: string;
   type: string;
+  scale?: 'small_medium' | 'large';
   camera_url?: string;
   webcam_url?: string;
 }
@@ -404,29 +405,36 @@ export async function updatePenMetadataAPI(
   return res.json();
 }
 
-export async function getStaffList(): Promise<any[]> {
+export async function getStaffList(userId?: string | null): Promise<any[]> {
+  if (!userId) return [];
   try {
-    const { data, error } = await supabase.from('staff').select('*').order('id');
-    if (!error && data && data.length > 0) return data;
+    const { data, error } = await supabase
+      .from('staff')
+      .select('*')
+      .eq('user_id', userId)
+      .order('id');
+    if (!error && data) return data;
   } catch {}
   try {
-    const res = await fetch(`${BACKEND_URL}/api/staff`, { cache: 'no-store' });
+    const res = await fetch(`${BACKEND_URL}/api/staff?user_id=${encodeURIComponent(userId)}`, { cache: 'no-store' });
     if (res.ok) return await res.json();
   } catch {}
   return [];
 }
 
-export async function getStaffAttendanceHistory(limit = 30): Promise<any[]> {
+export async function getStaffAttendanceHistory(limit = 30, userId?: string | null): Promise<any[]> {
+  if (!userId) return [];
   try {
     const { data, error } = await supabase
       .from('staff_attendance')
       .select('*')
+      .eq('user_id', userId)
       .order('created_at', { ascending: false })
       .limit(limit);
     if (!error && data) return data;
   } catch {}
   try {
-    const res = await fetch(`${BACKEND_URL}/api/staff/attendance?limit=${limit}`, { cache: 'no-store' });
+    const res = await fetch(`${BACKEND_URL}/api/staff/attendance/history?limit=${limit}&user_id=${encodeURIComponent(userId)}`, { cache: 'no-store' });
     if (res.ok) return await res.json();
   } catch {}
   return [];
@@ -438,16 +446,18 @@ export async function checkInStaff(payload: {
   penId: string;
   checkType: 'check_in' | 'check_out';
   note?: string;
+  userId?: string | null;
 }): Promise<any> {
-  const res = await fetch(`${BACKEND_URL}/api/staff/attendance`, {
+  if (!payload.userId) throw new Error('Thiếu user_id để chấm công.');
+  const res = await fetch(`${BACKEND_URL}/api/staff/checkin`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       staff_id: payload.staffId,
-      staff_name: payload.staffName,
       pen_id: payload.penId,
       check_type: payload.checkType,
       note: payload.note || 'Chấm công thủ công (PWA)',
+      user_id: payload.userId,
     }),
   });
   if (!res.ok) throw new Error(`Attendance error ${res.status}`);
@@ -497,10 +507,25 @@ export async function enrollStaffFace(opts: {
   staffName: string;
   role: string;
   penId: string;
+  userId?: string | null;
   fileThang: File;
   fileTrai?: File | null;
   filePhai?: File | null;
 }): Promise<any> {
+  let resolvedUserId = opts.userId || null;
+  if (!resolvedUserId) {
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user?.id) {
+        resolvedUserId = user.id;
+      }
+    } catch {
+      // ignore auth lookup error
+    }
+  }
+  if (!resolvedUserId) {
+    throw new Error('Thiếu user_id để đăng ký nhân sự.');
+  }
   const formData = new FormData();
   const rawId = (opts.staffId || '').trim();
   const cleanId = /^\d+$/.test(rawId) ? rawId : '';
@@ -510,6 +535,7 @@ export async function enrollStaffFace(opts: {
   formData.append('staff_name', opts.staffName.trim());
   formData.append('role', opts.role || 'Kỹ thuật viên');
   formData.append('pen_id', opts.penId || '123');
+  formData.append('user_id', resolvedUserId);
   if (opts.fileThang && opts.fileTrai && opts.filePhai) {
     formData.append('file_thang', opts.fileThang);
     formData.append('file_nghieng_trai', opts.fileTrai);
@@ -538,12 +564,16 @@ export async function enrollStaffFace(opts: {
   if (!resolvedId) {
     resolvedId = await getNextStaffNumericId();
   }
-  await supabase.from('staff').upsert({
+  const { error: supaErr } = await supabase.from('staff').upsert({
     id: resolvedId,
     name: opts.staffName.trim(),
     role: opts.role || 'Kỹ thuật viên',
     pen_id: opts.penId || '123',
+    user_id: resolvedUserId,
   }, { onConflict: 'id' });
+  if (supaErr) {
+    console.error('Error saving new staff to Supabase:', supaErr);
+  }
 
   const faceFd = new FormData();
   faceFd.append('student_id', resolvedId);
@@ -564,7 +594,7 @@ export async function enrollStaffFace(opts: {
     throw new Error(err.detail || `Face AI error ${faceRes.status}`);
   }
   const json = await faceRes.json();
-  return { ...json, staff: { id: resolvedId, name: opts.staffName.trim() } };
+  return { ...json, staff: { id: resolvedId, name: opts.staffName.trim(), user_id: resolvedUserId } };
 }
 
 export async function triggerOfficeSummaryAPI(targetDate?: string, userId?: string | null): Promise<any> {
@@ -577,7 +607,8 @@ export async function triggerOfficeSummaryAPI(targetDate?: string, userId?: stri
   return res.json();
 }
 
-export async function updateStaffWageAPI(staffId: string, dailyWage: number): Promise<any> {
+export async function updateStaffWageAPI(staffId: string, dailyWage: number, userId?: string | null): Promise<any> {
+  if (!userId) throw new Error('Thiếu user_id');
   const wageInt = Math.max(0, Math.round(dailyWage));
   let supaData: any = null;
   try {
@@ -585,6 +616,7 @@ export async function updateStaffWageAPI(staffId: string, dailyWage: number): Pr
       .from('staff')
       .update({ daily_wage: wageInt })
       .eq('id', staffId)
+      .eq('user_id', userId)
       .select()
       .single();
     if (!error && data) supaData = data;
@@ -594,7 +626,7 @@ export async function updateStaffWageAPI(staffId: string, dailyWage: number): Pr
     const res = await fetch(`${BACKEND_URL}/api/staff/${encodeURIComponent(staffId)}/wage`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ daily_wage: wageInt }),
+      body: JSON.stringify({ daily_wage: wageInt, user_id: userId }),
     });
     if (res.ok) return await res.json();
     if (!supaData) throw new Error(`Update wage error ${res.status}`);

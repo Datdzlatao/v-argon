@@ -52,7 +52,9 @@ interface FarmApiService {
     ): Response<JsonObject>
 
     @GET("/api/staff")
-    suspend fun getStaff(): Response<ResponseBody>
+    suspend fun getStaff(
+        @Query("user_id") userId: String? = null
+    ): Response<ResponseBody>
 
     @POST("/api/staff/checkin")
     suspend fun checkInStaff(
@@ -61,7 +63,8 @@ interface FarmApiService {
 
     @GET("/api/staff/attendance")
     suspend fun getAttendanceHistory(
-        @Query("limit") limit: Int = 20
+        @Query("limit") limit: Int = 20,
+        @Query("user_id") userId: String? = null
     ): Response<ResponseBody>
 
     @Multipart
@@ -71,6 +74,7 @@ interface FarmApiService {
         @Part("staff_name") staffName: RequestBody,
         @Part("role") role: RequestBody,
         @Part("pen_id") penId: RequestBody,
+        @Part("user_id") userId: RequestBody?,
         @Part fileThang: MultipartBody.Part?,
         @Part fileTrai: MultipartBody.Part?,
         @Part filePhai: MultipartBody.Part?

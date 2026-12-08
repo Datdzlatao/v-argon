@@ -214,6 +214,7 @@ async def create_pen(payload: PenCreate):
             user_id=payload.user_id,
             camera_url=payload.camera_url,
             webcam_url=payload.webcam_url,
+            scale=payload.scale or "large",
         )
         await ws_manager.broadcast("pen_update", {"action": "create", "pen": created})
         return {"status": "success", "pen": created}
@@ -1015,10 +1016,13 @@ async def search_knowledge_api(
 # ====================================================================
 
 @app.get("/api/staff", tags=["Staff & Face Attendance"])
-async def list_staff_api(pen_id: Optional[str] = Query(None, description="Lọc theo mã chuồng")):
-    """Danh sách toàn bộ nhân sự trang trại."""
+async def list_staff_api(
+    pen_id: Optional[str] = Query(None, description="Lọc theo mã chuồng"),
+    user_id: Optional[str] = Query(None, description="Lọc theo ID người dùng"),
+):
+    """Danh sách nhân sự trang trại theo user_id."""
     try:
-        return staff_repo.list_all(pen_id=pen_id)
+        return staff_repo.list_all(pen_id=pen_id, user_id=user_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1034,30 +1038,47 @@ async def get_next_staff_id_api():
 
 @app.post("/api/staff", tags=["Staff & Face Attendance"])
 async def create_staff_api(payload: StaffCreate):
-    """Tạo mới hồ sơ nhân sự trang trại."""
+    """Tạo mới hồ sơ nhân sự trang trại theo user_id."""
     try:
+        if not payload.user_id or not payload.user_id.strip():
+            raise HTTPException(status_code=400, detail="Thiếu user_id.")
         created = staff_repo.create_staff(
             staff_id=payload.id,
             name=payload.name,
             role=payload.role or "Kỹ thuật viên",
             pen_id=payload.pen_id or "123",
             phone=payload.phone,
+            user_id=payload.user_id,
         )
         await ws_manager.broadcast("staff_update", {"action": "create", "staff": created})
         return {"status": "success", "staff": created}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
 class StaffWageUpdate(BaseModel):
     daily_wage: float
+    user_id: Optional[str] = None
 
 
 @app.patch("/api/staff/{staff_id}/wage", tags=["Staff & Face Attendance"])
-async def update_staff_wage_api(staff_id: str, payload: StaffWageUpdate):
-    """Cập nhật mức tiền công ngày (`daily_wage`) cho nhân sự."""
+async def update_staff_wage_api(
+    staff_id: str,
+    payload: StaffWageUpdate,
+    user_id: Optional[str] = Query(None, description="ID người dùng"),
+):
+    """Cập nhật mức tiền công ngày (`daily_wage`) cho nhân sự theo user_id."""
     try:
-        updated = staff_repo.update_staff_wage(staff_id=staff_id, daily_wage=payload.daily_wage)
+        effective_uid = payload.user_id or user_id
+        if not effective_uid or not effective_uid.strip():
+            raise HTTPException(status_code=400, detail="Thiếu user_id.")
+        updated = staff_repo.update_staff_wage(
+            staff_id=staff_id,
+            daily_wage=payload.daily_wage,
+            user_id=effective_uid,
+        )
         if not updated:
             raise HTTPException(status_code=404, detail="Không tìm thấy nhân sự.")
         return {"status": "success", "staff": updated}
@@ -1068,10 +1089,13 @@ async def update_staff_wage_api(staff_id: str, payload: StaffWageUpdate):
 
 
 @app.get("/api/staff/attendance", tags=["Staff & Face Attendance"])
-async def get_staff_attendance_api(pen_id: Optional[str] = Query(None, description="Lọc theo chuồng")):
-    """Lấy danh sách điểm danh vào ca của nhân sự hôm nay."""
+async def get_staff_attendance_api(
+    pen_id: Optional[str] = Query(None, description="Lọc theo chuồng"),
+    user_id: Optional[str] = Query(None, description="Lọc theo ID người dùng"),
+):
+    """Lấy danh sách điểm danh vào ca của nhân sự hôm nay theo user_id."""
     try:
-        return staff_repo.get_today_attendance(pen_id=pen_id)
+        return staff_repo.get_today_attendance(pen_id=pen_id, user_id=user_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1112,9 +1136,11 @@ async def checkin_staff_api(payload: StaffCheckInRequest):
 
         if not staff_id:
             raise HTTPException(status_code=400, detail="Không nhận diện được khuôn mặt nhân sự hoặc thiếu staff_id.")
+        if not payload.user_id or not payload.user_id.strip():
+            raise HTTPException(status_code=400, detail="Thiếu user_id.")
 
-        # Lấy thông tin nhân sự từ DB
-        staff_info = staff_repo.get_by_id(staff_id)
+        # Lấy thông tin nhân sự từ DB theo user_id
+        staff_info = staff_repo.get_by_id(staff_id, user_id=payload.user_id)
         if staff_info:
             staff_name = staff_info.get("name", staff_name)
 
@@ -1131,6 +1157,7 @@ async def checkin_staff_api(payload: StaffCheckInRequest):
             confidence=confidence,
             is_real=is_real,
             note=note_text,
+            user_id=payload.user_id,
         )
 
         await ws_manager.broadcast("staff_checkin", record)
@@ -1151,6 +1178,7 @@ async def checkin_staff_api(payload: StaffCheckInRequest):
 async def checkin_upload_api(
     pen_id: str = Form("123"),
     check_type: str = Form("check_in"),
+    user_id: Optional[str] = Form(None),
     file: UploadFile = File(...),
 ):
     """
@@ -1163,12 +1191,15 @@ async def checkin_upload_api(
         b64_str = base64.b64encode(contents).decode("utf-8")
         action_label = "Vào ca" if check_type == "check_in" else ("Tan ca" if check_type == "check_out" else "Chấm công")
         req = StaffCheckInRequest(
-            image_base64=b64_str, 
-            pen_id=pen_id, 
+            image_base64=b64_str,
+            pen_id=pen_id,
             check_type=check_type,
-            note=f"Chấm công qua ảnh tải lên ({action_label})"
+            note=f"Chấm công qua ảnh tải lên ({action_label})",
+            user_id=user_id,
         )
         return await checkin_staff_api(req)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Checkin upload error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -1177,11 +1208,12 @@ async def checkin_upload_api(
 @app.get("/api/staff/attendance/history", tags=["Staff & Face Attendance"])
 async def get_staff_attendance_history_api(
     staff_id: Optional[str] = Query(None, description="Lọc theo mã nhân viên"),
-    limit: int = Query(30, description="Số lượng bản ghi gần nhất")
+    limit: int = Query(30, description="Số lượng bản ghi gần nhất"),
+    user_id: Optional[str] = Query(None, description="Lọc theo ID người dùng"),
 ):
-    """Lấy toàn bộ lịch sử chấm công gần nhất (24/7 mọi lúc)."""
+    """Lấy toàn bộ lịch sử chấm công gần nhất theo user_id (24/7 mọi lúc)."""
     try:
-        return staff_repo.get_attendance_history(staff_id=staff_id, limit=limit)
+        return staff_repo.get_attendance_history(staff_id=staff_id, limit=limit, user_id=user_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1192,6 +1224,7 @@ async def enroll_staff_face_api(
     staff_name: str = Form(...),
     pen_id: str = Form("123"),
     role: str = Form("Kỹ thuật viên"),
+    user_id: Optional[str] = Form(None),
     file: Optional[UploadFile] = File(None),
     file_thang: Optional[UploadFile] = File(None),
     file_nghieng_trai: Optional[UploadFile] = File(None),
@@ -1205,6 +1238,8 @@ async def enroll_staff_face_api(
         sname = staff_name.strip()
         if not sname:
             raise HTTPException(status_code=400, detail="Vui lòng nhập họ tên nhân sự.")
+        if not user_id or not user_id.strip():
+            raise HTTPException(status_code=400, detail="Thiếu user_id.")
 
         # 1. Đăng ký vào cơ sở dữ liệu nhân sự (tự tăng ID số nếu staff_id trống)
         created = staff_repo.create_staff(
@@ -1212,6 +1247,7 @@ async def enroll_staff_face_api(
             name=sname,
             role=role.strip(),
             pen_id=pen_id.strip(),
+            user_id=user_id,
         )
         sid = str(created.get("id") or staff_id or "").strip()
 
@@ -1365,25 +1401,29 @@ async def staff_live_scan_api(payload: StaffLiveScanRequest):
                         valid_face = f
                         break
 
-            if valid_face:
+            if valid_face and payload.user_id and payload.user_id.strip():
                 sid = valid_face["student_id"]
-                sname = valid_face.get("name", "Nhân sự")
-                now = time.time()
-                last_time = _live_checkin_cooldown.get(sid, 0)
+                owned_staff = staff_repo.get_by_id(sid, user_id=payload.user_id)
+                if owned_staff:
+                    sname = owned_staff.get("name") or valid_face.get("name", "Nhân sự")
+                    now = time.time()
+                    cooldown_key = f"{payload.user_id.strip()}:{sid}"
+                    last_time = _live_checkin_cooldown.get(cooldown_key, 0)
 
-                # Cooldown 12 giây cho cùng 1 nhân sự
-                if now - last_time >= 12.0:
-                    _live_checkin_cooldown[sid] = now
-                    attendance_record = staff_repo.log_attendance(
-                        staff_id=sid,
-                        staff_name=sname,
-                        pen_id=payload.pen_id or "123",
-                        status="present",
-                        check_type=payload.check_type or "check_in",
-                        confidence=valid_face.get("confidence", 1.0),
-                        is_real=True,
-                        note=f"Quét FaceID Live Camera 24/7 ({payload.check_type or 'Vào ca'})",
-                    )
+                    # Cooldown 12 giây cho cùng 1 nhân sự
+                    if now - last_time >= 12.0:
+                        _live_checkin_cooldown[cooldown_key] = now
+                        attendance_record = staff_repo.log_attendance(
+                            staff_id=sid,
+                            staff_name=sname,
+                            pen_id=payload.pen_id or "123",
+                            status="present",
+                            check_type=payload.check_type or "check_in",
+                            confidence=valid_face.get("confidence", 1.0),
+                            is_real=True,
+                            note=f"Quét FaceID Live Camera 24/7 ({payload.check_type or 'Vào ca'})",
+                            user_id=payload.user_id,
+                        )
                     checked_in = True
                     await ws_manager.broadcast("staff_checkin", {
                         "attendance": attendance_record,

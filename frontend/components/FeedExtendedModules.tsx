@@ -392,10 +392,15 @@ export default function FeedExtendedModules({
   }, [officeDate, officeCategory, userId]);
 
   const loadStaffWages = async () => {
+    if (!userId) {
+      setStaffWages([]);
+      setTodayAttLogs([]);
+      return;
+    }
     try {
       const [staffRes, attRes] = await Promise.all([
-        fetchStaffListWithWageAPI(),
-        fetchTodayAttendanceAPI(),
+        fetchStaffListWithWageAPI(userId),
+        fetchTodayAttendanceAPI(userId),
       ]);
       setStaffWages(staffRes || []);
       setTodayAttLogs(attRes || []);
@@ -409,14 +414,15 @@ export default function FeedExtendedModules({
 
   useEffect(() => {
     loadStaffWages();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId]);
 
   const handleSaveStaffWage = async (staffId: string) => {
     const val = Number(wageDrafts[staffId] ?? 300000);
-    if (Number.isNaN(val) || val < 0) return;
+    if (Number.isNaN(val) || val < 0 || !userId) return;
     setSavingWageId(staffId);
     try {
-      const updated = await updateStaffWageAPI(staffId, val);
+      const updated = await updateStaffWageAPI(staffId, val, userId);
       setStaffWages((prev) =>
         prev.map((s) => (s.id === staffId ? { ...s, daily_wage: updated.daily_wage ?? val } : s))
       );

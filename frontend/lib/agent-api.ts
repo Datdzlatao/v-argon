@@ -507,10 +507,15 @@ export interface AttendanceRecord {
 /**
  * Get full staff list (Supabase Priority with Backend Fallback)
  */
-export async function getStaffList(): Promise<Staff[]> {
+export async function getStaffList(userId?: string | null): Promise<Staff[]> {
+  if (!userId) return [];
   try {
-    const { data, error } = await supabase.from('staff').select('*').order('id');
-    if (!error && data && data.length > 0) {
+    const { data, error } = await supabase
+      .from('staff')
+      .select('*')
+      .eq('user_id', userId)
+      .order('id');
+    if (!error && data) {
       return data;
     }
   } catch (supaErr) {
@@ -518,18 +523,13 @@ export async function getStaffList(): Promise<Staff[]> {
   }
 
   try {
-    const res = await fetch(`${BACKEND_URL}/api/staff`);
+    const res = await fetch(`${BACKEND_URL}/api/staff?user_id=${encodeURIComponent(userId)}`);
     if (res.ok) return await res.json();
   } catch (e) {
     console.warn('Backend getStaffList warning:', e);
   }
 
-  return [
-    { id: 'NV01', name: 'Nguyễn Văn An', role: 'Quản lý trang trại', pen_id: '123' },
-    { id: 'NV02', name: 'Trần Thị Bình', role: 'Bác sĩ thú y', pen_id: 'PEN-ISO-01' },
-    { id: 'NV03', name: 'Lê Hoàng Long', role: 'Kỹ thuật viên IoT', pen_id: 'PEN-A02' },
-    { id: 'NV04', name: 'Phạm Văn Cường', role: 'Kỹ sư nông học', pen_id: 'PEN-B01' },
-  ];
+  return [];
 }
 
 /**
@@ -544,17 +544,23 @@ export async function checkInStaff(payload: {
   confidence?: number;
   isReal?: boolean;
   note?: string;
+  userId?: string | null;
 }): Promise<any> {
   const staffId = (payload.staffId || 'NV01').trim();
   const staffName = (payload.staffName || 'Nhân sự').trim();
   const checkType = payload.checkType || 'check_in';
   const penId = payload.penId || '123';
   const note = payload.note || '';
+  const userId = payload.userId || null;
   const nowIso = new Date().toISOString();
+
+  if (!userId) {
+    throw new Error('Thiếu user_id để chấm công nhân sự.');
+  }
 
   let supabaseAttendanceRecord: any = null;
 
-  // 1. Ghi trực tiếp vào Supabase (Bảo đảm 100% được lưu vào cơ sở dữ liệu Supabase)
+  // 1. Ghi trực tiếp vào Supabase theo user_id
   try {
     // 1.1 Đảm bảo staff_id đã có trong bảng staff (tránh vi phạm Foreign Key Constraint)
     try {
@@ -563,6 +569,7 @@ export async function checkInStaff(payload: {
         name: staffName,
         role: 'Kỹ thuật viên',
         pen_id: penId,
+        user_id: userId,
       }, { onConflict: 'id' });
     } catch (upsertErr) {
       console.warn('Could not upsert staff into Supabase before checkin:', upsertErr);
@@ -579,6 +586,7 @@ export async function checkInStaff(payload: {
       is_real: payload.isReal ?? true,
       note: note,
       created_at: nowIso,
+      user_id: userId,
     };
 
     const { data, error } = await supabase
@@ -616,6 +624,7 @@ export async function checkInStaff(payload: {
         pen_id: penId,
         check_type: checkType,
         note: note,
+        user_id: userId,
       }),
     });
     if (res.ok) {
@@ -644,12 +653,17 @@ export async function checkInStaffUpload(
   file: File,
   penId: string = '123',
   checkType: string = 'check_in',
-  staffId?: string
+  staffId?: string,
+  userId?: string | null
 ): Promise<any> {
+  if (!userId) {
+    throw new Error('Thiếu user_id để chấm công nhân sự.');
+  }
   const formData = new FormData();
   formData.append('file', file);
   formData.append('pen_id', penId);
   formData.append('check_type', checkType);
+  formData.append('user_id', userId);
   if (staffId) formData.append('staff_id', staffId);
 
   let backendRes: any = null;
@@ -665,7 +679,7 @@ export async function checkInStaffUpload(
     console.warn('Backend checkin-upload warning:', backendErr);
   }
 
-  // Ghi bản ghi vào Supabase
+  // Ghi bản ghi vào Supabase theo user_id
   const sid = backendRes?.attendance?.staff_id || staffId || 'NV01';
   const sname = backendRes?.attendance?.staff_name || 'Nhân sự';
   try {
@@ -673,6 +687,7 @@ export async function checkInStaffUpload(
       id: sid,
       name: sname,
       pen_id: penId,
+      user_id: userId,
     }, { onConflict: 'id' });
 
     await supabase.from('staff_attendance').insert({
@@ -684,7 +699,8 @@ export async function checkInStaffUpload(
       confidence: 0.98,
       is_real: true,
       note: `Upload ảnh chấm công (${checkType})`,
-      created_at: new Date().toISOString()
+      created_at: new Date().toISOString(),
+      user_id: userId,
     });
   } catch (supaErr) {
     console.warn('Supabase attendance upload save warning:', supaErr);
@@ -699,16 +715,18 @@ export async function checkInStaffUpload(
 /**
  * Get recent staff attendance logs (Truy vấn trực tiếp Supabase & Fallback Backend)
  */
-export async function getStaffAttendanceHistory(limit: number = 20): Promise<AttendanceRecord[]> {
-  // 1. Ưu tiên lấy từ bảng staff_attendance của Supabase
+export async function getStaffAttendanceHistory(limit: number = 20, userId?: string | null): Promise<AttendanceRecord[]> {
+  if (!userId) return [];
+  // 1. Ưu tiên lấy từ bảng staff_attendance của Supabase theo user_id
   try {
     const { data, error } = await supabase
       .from('staff_attendance')
       .select('*')
+      .eq('user_id', userId)
       .order('created_at', { ascending: false })
       .limit(limit);
 
-    if (!error && data && data.length > 0) {
+    if (!error && data) {
       return data;
     }
   } catch (supaErr) {
@@ -717,7 +735,7 @@ export async function getStaffAttendanceHistory(limit: number = 20): Promise<Att
 
   // 2. Thử lấy từ Backend API
   try {
-    const res = await fetch(`${BACKEND_URL}/api/staff/attendance?limit=${limit}`);
+    const res = await fetch(`${BACKEND_URL}/api/staff/attendance/history?limit=${limit}&user_id=${encodeURIComponent(userId)}`);
     if (res.ok) {
       return await res.json();
     }
@@ -736,6 +754,7 @@ export interface EnrollFaceOptions {
   staffName: string;
   role?: string;
   penId?: string;
+  userId?: string | null;
   file?: File;
   fileThang?: File;
   fileNghiengTrai?: File;
@@ -793,6 +812,7 @@ export async function enrollStaffFace(
   let sName = '';
   let sRole = role;
   let sPenId = penId;
+  let sUserId: string | null | undefined = null;
   let fSingle: File | undefined = file;
   let fThang: File | undefined = undefined;
   let fTrai: File | undefined = fileNghiengTrai;
@@ -803,6 +823,7 @@ export async function enrollStaffFace(
     sName = staffIdOrOptions.staffName;
     sRole = staffIdOrOptions.role || 'Kỹ thuật viên';
     sPenId = staffIdOrOptions.penId || '123';
+    sUserId = staffIdOrOptions.userId;
     fSingle = staffIdOrOptions.file;
     fThang = staffIdOrOptions.fileThang;
     fTrai = staffIdOrOptions.fileNghiengTrai;
@@ -811,6 +832,21 @@ export async function enrollStaffFace(
     sId = staffIdOrOptions;
     sName = staffName || '';
     fSingle = file;
+  }
+
+  if (!sUserId) {
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user?.id) {
+        sUserId = user.id;
+      }
+    } catch {
+      // ignore auth lookup error
+    }
+  }
+
+  if (!sUserId) {
+    throw new Error('Thiếu user_id để đăng ký nhân sự.');
   }
 
   const rawId = (sId || '').trim();
@@ -823,6 +859,7 @@ export async function enrollStaffFace(
   formData.append('staff_name', cleanName);
   formData.append('role', sRole);
   formData.append('pen_id', sPenId);
+  formData.append('user_id', sUserId);
 
   if (fThang && fTrai && fPhai) {
     formData.append('file_thang', fThang);
@@ -883,13 +920,17 @@ export async function enrollStaffFace(
   }
   if (finalId) {
     try {
-      await supabase.from('staff').upsert({
+      const { error: supaErr } = await supabase.from('staff').upsert({
         id: finalId,
         name: cleanName,
         role: sRole.trim(),
         pen_id: sPenId || '123',
+        user_id: sUserId,
         created_at: new Date().toISOString(),
       }, { onConflict: 'id' });
+      if (supaErr) {
+        console.error('Error saving new staff to Supabase:', supaErr);
+      }
     } catch (supaErr) {
       console.error('Error saving new staff to Supabase:', supaErr);
     }
@@ -897,7 +938,7 @@ export async function enrollStaffFace(
 
   return {
     status: 'success',
-    staff: backendRes?.staff || { id: finalId, name: cleanName, role: sRole, pen_id: sPenId },
+    staff: backendRes?.staff || { id: finalId, name: cleanName, role: sRole, pen_id: sPenId, user_id: sUserId },
     backend: backendRes,
   };
 }
@@ -1033,6 +1074,7 @@ export async function liveScanStaffAPI(params: {
   weekday?: number;
   autoCheckin?: boolean;
   returnAnnotated?: boolean;
+  userId?: string | null;
 }): Promise<any> {
   // When running purely detection (autoCheckin=false), call Face API directly for low latency
   if (params.autoCheckin === false) {
@@ -1072,6 +1114,7 @@ export async function liveScanStaffAPI(params: {
       weekday: params.weekday !== undefined ? params.weekday : -1,
       auto_checkin: params.autoCheckin !== undefined ? params.autoCheckin : true,
       return_annotated: params.returnAnnotated || false,
+      user_id: params.userId || undefined,
     }),
   });
 
@@ -1246,7 +1289,7 @@ export async function stopPenCameraAPI(targetId: string, streamType: string = 'a
 
 export async function updatePenMetadataAPI(
   penId: string,
-  updates: { name?: string; type?: string; camera_url?: string; webcam_url?: string }
+  updates: { name?: string; type?: string; scale?: string; camera_url?: string; webcam_url?: string }
 ): Promise<any> {
   const res = await fetch(`${BACKEND_URL}/api/pens/${encodeURIComponent(penId)}`, {
     method: 'PATCH',
@@ -1370,10 +1413,15 @@ export interface StaffWageItem {
   daily_wage?: number;
 }
 
-export async function fetchStaffListWithWageAPI(): Promise<StaffWageItem[]> {
+export async function fetchStaffListWithWageAPI(userId?: string | null): Promise<StaffWageItem[]> {
+  if (!userId) return [];
   try {
-    const { data, error } = await supabase.from('staff').select('*').order('id');
-    if (!error && data && data.length > 0) {
+    const { data, error } = await supabase
+      .from('staff')
+      .select('*')
+      .eq('user_id', userId)
+      .order('id');
+    if (!error && data) {
       return data.map((row: any) => ({
         id: row.id,
         name: row.name,
@@ -1386,17 +1434,19 @@ export async function fetchStaffListWithWageAPI(): Promise<StaffWageItem[]> {
     console.warn('Supabase fetchStaffListWithWageAPI warning:', supaErr);
   }
 
-  const res = await fetch(`${BACKEND_URL}/api/staff`, { cache: 'no-store' });
+  const res = await fetch(`${BACKEND_URL}/api/staff?user_id=${encodeURIComponent(userId)}`, { cache: 'no-store' });
   if (!res.ok) throw new Error('Không thể tải danh sách nhân sự');
   return await res.json();
 }
 
-export async function fetchTodayAttendanceAPI(): Promise<any[]> {
+export async function fetchTodayAttendanceAPI(userId?: string | null): Promise<any[]> {
+  if (!userId) return [];
   try {
     const today = new Date().toLocaleDateString('en-CA');
     const { data, error } = await supabase
       .from('staff_attendance')
       .select('*')
+      .eq('user_id', userId)
       .gte('created_at', `${today}T00:00:00`)
       .order('created_at', { ascending: false });
     if (!error && data) {
@@ -1406,12 +1456,13 @@ export async function fetchTodayAttendanceAPI(): Promise<any[]> {
     console.warn('Supabase fetchTodayAttendanceAPI warning:', supaErr);
   }
 
-  const res = await fetch(`${BACKEND_URL}/api/staff/attendance`, { cache: 'no-store' });
+  const res = await fetch(`${BACKEND_URL}/api/staff/attendance?user_id=${encodeURIComponent(userId)}`, { cache: 'no-store' });
   if (!res.ok) return [];
   return await res.json();
 }
 
-export async function updateStaffWageAPI(staffId: string, dailyWage: number): Promise<StaffWageItem> {
+export async function updateStaffWageAPI(staffId: string, dailyWage: number, userId?: string | null): Promise<StaffWageItem> {
+  if (!userId) throw new Error('Thiếu user_id');
   const wageInt = Math.max(0, Math.round(dailyWage));
   let supaStaff: StaffWageItem | null = null;
   try {
@@ -1419,6 +1470,7 @@ export async function updateStaffWageAPI(staffId: string, dailyWage: number): Pr
       .from('staff')
       .update({ daily_wage: wageInt })
       .eq('id', staffId)
+      .eq('user_id', userId)
       .select()
       .single();
     if (!error && data) {
@@ -1432,7 +1484,7 @@ export async function updateStaffWageAPI(staffId: string, dailyWage: number): Pr
     const res = await fetch(`${BACKEND_URL}/api/staff/${encodeURIComponent(staffId)}/wage`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ daily_wage: wageInt }),
+      body: JSON.stringify({ daily_wage: wageInt, user_id: userId }),
     });
     if (res.ok) {
       const data = await res.json();

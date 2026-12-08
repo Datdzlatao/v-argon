@@ -1,69 +1,27 @@
 import logging
+import re
 from typing import Any, Optional
 from datetime import datetime, timezone, date
 from app.db.supabase_client import get_supabase_client
 
 logger = logging.getLogger("smart_manager.repo.staff")
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
-# Initial staff fallback list
-_STAFF_FALLBACK = [
-    {
-        "id": "NV01",
-        "name": "Nguyễn Văn An",
-        "role": "Quản lý trang trại",
-        "pen_id": "123",
-        "phone": "0901234567",
-        "avatar_url": None,
-        "daily_wage": 400000,
-        "created_at": "2026-08-01T08:00:00Z",
-    },
-    {
-        "id": "NV02",
-        "name": "Trần Thị Bình",
-        "role": "Bác sĩ thú y",
-        "pen_id": "PEN-ISO-01",
-        "phone": "0912345678",
-        "avatar_url": None,
-        "daily_wage": 350000,
-        "created_at": "2026-08-05T08:00:00Z",
-    },
-    {
-        "id": "NV03",
-        "name": "Lê Hoàng Long",
-        "role": "Kỹ thuật viên IoT",
-        "pen_id": "PEN-A02",
-        "phone": "0923456789",
-        "avatar_url": None,
-        "daily_wage": 300000,
-        "created_at": "2026-08-10T08:00:00Z",
-    },
-    {
-        "id": "NV04",
-        "name": "Phạm Văn Cường",
-        "role": "Kỹ sư nông học",
-        "pen_id": "PEN-B01",
-        "phone": "0934567890",
-        "avatar_url": None,
-        "daily_wage": 300000,
-        "created_at": "2026-08-15T08:00:00Z",
-    },
-]
 
-# In-memory attendance logs fallback
-_ATTENDANCE_FALLBACK = [
-    {
-        "id": 1,
-        "staff_id": "NV01",
-        "staff_name": "Nguyễn Văn An",
-        "pen_id": "123",
-        "status": "present",
-        "check_type": "check_in",
-        "confidence": 0.96,
-        "is_real": True,
-        "note": "Chấm công ca trực qua Face AI",
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-]
+def _is_valid_uuid(val: Optional[str]) -> bool:
+    return bool(val and _UUID_RE.match(str(val).strip()))
+
+
+def _clean_user_id(user_id: Optional[str]) -> Optional[str]:
+    if not user_id:
+        return None
+    s = str(user_id).strip()
+    return s if s else None
+
+
+# In-memory fallback stores (strictly scoped by user_id; never leaked across users)
+_STAFF_FALLBACK: list[dict[str, Any]] = []
+_ATTENDANCE_FALLBACK: list[dict[str, Any]] = []
 
 
 class StaffRepository:
@@ -77,43 +35,80 @@ class StaffRepository:
     def client(self):
         return get_supabase_client()
 
-    def list_all(self, pen_id: Optional[str] = None) -> list[dict[str, Any]]:
-        """List all staff, optionally filtered by pen_id."""
-        try:
-            query = self.client.table(self._staff_table).select("*")
-            if pen_id:
-                query = query.eq("pen_id", str(pen_id).strip())
-            response = query.order("id").execute()
-            if response.data:
-                fallback_wages = {s["id"]: s.get("daily_wage", 300000) for s in _STAFF_FALLBACK}
-                for row in response.data:
-                    if "daily_wage" not in row or row["daily_wage"] is None:
-                        row["daily_wage"] = fallback_wages.get(row.get("id"), 300000)
-                return response.data
-        except Exception as e:
-            logger.warning(f"Error fetching staff from Supabase: {e}. Using fallback.")
+    def list_all(self, pen_id: Optional[str] = None, user_id: Optional[str] = None) -> list[dict[str, Any]]:
+        """List staff strictly isolated by user_id, optionally filtered by pen_id."""
+        clean_uid = _clean_user_id(user_id)
+        if not clean_uid:
+            return []
 
-        if pen_id:
-            return [s for s in _STAFF_FALLBACK if s.get("pen_id") == pen_id]
-        return list(_STAFF_FALLBACK)
+        clean_pen = str(pen_id).strip() if pen_id else None
+        if _is_valid_uuid(clean_uid):
+            try:
+                query = self.client.table(self._staff_table).select("*").eq("user_id", clean_uid)
+                if clean_pen:
+                    query = query.eq("pen_id", clean_pen)
+                response = query.order("id").execute()
+                if response.data is not None:
+                    for row in response.data:
+                        if "daily_wage" not in row or row["daily_wage"] is None:
+                            row["daily_wage"] = 300000
+                    return response.data
+            except Exception as e:
+                logger.warning(f"Error fetching staff from Supabase: {e}. Using user-scoped fallback.")
 
-    def get_by_id(self, staff_id: str) -> Optional[dict[str, Any]]:
-        """Get staff member by staff_id."""
+        return [
+            s for s in _STAFF_FALLBACK
+            if s.get("user_id") == clean_uid and (not clean_pen or s.get("pen_id") == clean_pen)
+        ]
+
+    def get_by_id(self, staff_id: str, user_id: Optional[str] = None) -> Optional[dict[str, Any]]:
+        """Get staff member by staff_id, strictly scoped to user_id."""
+        clean_uid = _clean_user_id(user_id)
+        if not clean_uid:
+            return None
+
         clean_id = staff_id.strip()
-        try:
-            response = self.client.table(self._staff_table).select("*").eq("id", clean_id).execute()
-            if response.data:
-                return response.data[0]
-        except Exception as e:
-            logger.warning(f"Error getting staff {clean_id}: {e}")
+        if _is_valid_uuid(clean_uid):
+            try:
+                response = (
+                    self.client.table(self._staff_table)
+                    .select("*")
+                    .eq("id", clean_id)
+                    .eq("user_id", clean_uid)
+                    .limit(1)
+                    .execute()
+                )
+                if response.data:
+                    return response.data[0]
+            except Exception as e:
+                logger.warning(f"Error getting staff {clean_id}: {e}")
 
         def _norm(i: str) -> str:
             return i.upper().replace("NV0", "NV").strip()
 
         for s in _STAFF_FALLBACK:
+            if s.get("user_id") != clean_uid:
+                continue
             if s.get("id") == clean_id or _norm(s.get("id", "")) == _norm(clean_id):
                 return s
         return None
+
+    def _staff_id_owned_by_other(self, staff_id: str, clean_uid: str) -> bool:
+        """Check whether a staff_id already exists in Supabase under a different user_id."""
+        try:
+            res = (
+                self.client.table(self._staff_table)
+                .select("id,user_id")
+                .eq("id", staff_id)
+                .limit(1)
+                .execute()
+            )
+            if res.data:
+                owner = res.data[0].get("user_id")
+                return owner is not None and str(owner).strip() != clean_uid
+        except Exception:
+            pass
+        return False
 
     def get_max_numeric_id(self) -> int:
         """Query ONLY the maximum numeric staff ID from database without reading the whole table."""
@@ -162,12 +157,18 @@ class StaffRepository:
         phone: Optional[str] = None,
         avatar_url: Optional[str] = None,
         daily_wage: float = 300000,
+        user_id: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Register a new staff member. Auto-generates numeric ID if staff_id is empty."""
+        """Register a new staff member scoped to user_id. Auto-generates numeric ID if empty or colliding."""
+        clean_uid = _clean_user_id(user_id)
+        if not clean_uid:
+            raise ValueError("user_id is required to create staff")
+
         clean_id = (staff_id or "").strip()
-        if not clean_id or not clean_id.isdigit():
+        if not clean_id or not clean_id.isdigit() or self._staff_id_owned_by_other(clean_id, clean_uid):
             clean_id = self.get_next_staff_id()
-        data = {
+
+        data: dict[str, Any] = {
             "id": clean_id,
             "name": name.strip(),
             "role": role.strip(),
@@ -176,18 +177,20 @@ class StaffRepository:
             "avatar_url": avatar_url,
             "daily_wage": int(daily_wage),
             "created_at": datetime.now(timezone.utc).isoformat(),
+            "user_id": clean_uid,
         }
 
-        try:
-            response = self.client.table(self._staff_table).upsert(data).execute()
-            if response.data:
-                return response.data[0]
-        except Exception as e:
-            logger.warning(f"Error creating staff in Supabase: {e}. Storing in fallback.")
+        if _is_valid_uuid(clean_uid):
+            try:
+                response = self.client.table(self._staff_table).upsert(data).execute()
+                if response.data:
+                    return response.data[0]
+            except Exception as e:
+                logger.warning(f"Error creating staff in Supabase: {e}. Storing in user-scoped fallback.")
 
-        # Update fallback
+        # Update user-scoped fallback
         for idx, s in enumerate(_STAFF_FALLBACK):
-            if s["id"] == clean_id:
+            if s.get("id") == clean_id and s.get("user_id") == clean_uid:
                 _STAFF_FALLBACK[idx] = data
                 return data
         _STAFF_FALLBACK.append(data)
@@ -203,10 +206,15 @@ class StaffRepository:
         confidence: float = 1.0,
         is_real: bool = True,
         note: str = "",
+        user_id: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Record attendance check-in/check-out for a staff member at any time 24/7."""
+        """Record attendance check-in/check-out for a staff member, scoped to user_id."""
+        clean_uid = _clean_user_id(user_id)
+        if not clean_uid:
+            raise ValueError("user_id is required to log attendance")
+
         clean_id = staff_id.strip()
-        record = {
+        record: dict[str, Any] = {
             "staff_id": clean_id,
             "staff_name": staff_name.strip(),
             "pen_id": pen_id.strip() if pen_id else "123",
@@ -216,124 +224,182 @@ class StaffRepository:
             "is_real": bool(is_real),
             "note": note,
             "created_at": datetime.now(timezone.utc).isoformat(),
+            "user_id": clean_uid,
         }
 
-        # 1. Đảm bảo nhân sự đã có trong bảng staff trước để tránh lỗi Foreign Key Constraint
-        try:
-            self.client.table(self._staff_table).upsert({
-                "id": clean_id,
-                "name": staff_name.strip(),
-                "role": "Kỹ thuật viên",
-                "pen_id": pen_id.strip() if pen_id else "123",
-            }, on_conflict="id").execute()
-        except Exception as upsert_err:
-            logger.warning(f"Could not upsert staff {clean_id} into Supabase before attendance: {upsert_err}")
+        if _is_valid_uuid(clean_uid):
+            # 1. Đảm bảo nhân sự đã có trong bảng staff thuộc đúng user_id (không ghi đè nhân sự của user khác)
+            if not self._staff_id_owned_by_other(clean_id, clean_uid):
+                try:
+                    self.client.table(self._staff_table).upsert({
+                        "id": clean_id,
+                        "name": staff_name.strip(),
+                        "role": "Kỹ thuật viên",
+                        "pen_id": pen_id.strip() if pen_id else "123",
+                        "user_id": clean_uid,
+                    }, on_conflict="id").execute()
+                except Exception as upsert_err:
+                    logger.warning(f"Could not upsert staff {clean_id} into Supabase before attendance: {upsert_err}")
 
-        # 2. Ghi bản ghi vào bảng staff_attendance
-        try:
-            response = self.client.table(self._attendance_table).insert(record).execute()
-            if response.data and len(response.data) > 0:
-                logger.info(f"✅ Supabase staff_attendance logged successfully: {record['staff_id']} ({record['staff_name']})")
-                return response.data[0]
-        except Exception as e:
-            logger.warning(f"Error logging attendance in Supabase (with pen_id {pen_id}): {e}. Retrying with pen_id=None...")
+            # 2. Ghi bản ghi vào bảng staff_attendance
             try:
-                record_fallback = dict(record)
-                record_fallback["pen_id"] = None
-                res_fallback = self.client.table(self._attendance_table).insert(record_fallback).execute()
-                if res_fallback.data and len(res_fallback.data) > 0:
-                    logger.info(f"✅ Supabase staff_attendance logged (fallback pen_id=None): {record['staff_id']}")
-                    return res_fallback.data[0]
-            except Exception as e2:
-                logger.error(f"❌ Failed to insert staff_attendance to Supabase: {e2}")
+                response = self.client.table(self._attendance_table).insert(record).execute()
+                if response.data and len(response.data) > 0:
+                    logger.info(f"✅ Supabase staff_attendance logged successfully: {record['staff_id']} ({record['staff_name']})")
+                    return response.data[0]
+            except Exception as e:
+                logger.warning(f"Error logging attendance in Supabase (with pen_id {pen_id}): {e}. Retrying with pen_id=None...")
+                try:
+                    record_fallback = dict(record)
+                    record_fallback["pen_id"] = None
+                    res_fallback = self.client.table(self._attendance_table).insert(record_fallback).execute()
+                    if res_fallback.data and len(res_fallback.data) > 0:
+                        logger.info(f"✅ Supabase staff_attendance logged (fallback pen_id=None): {record['staff_id']}")
+                        return res_fallback.data[0]
+                except Exception as e2:
+                    logger.error(f"❌ Failed to insert staff_attendance to Supabase: {e2}")
 
         record["id"] = len(_ATTENDANCE_FALLBACK) + 1
         _ATTENDANCE_FALLBACK.insert(0, record)
         return record
 
-    def get_today_attendance(self, pen_id: Optional[str] = None) -> list[dict[str, Any]]:
-        """Get all attendance logs recorded today."""
+    def get_today_attendance(
+        self,
+        pen_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """Get all attendance logs recorded today, strictly scoped to user_id."""
+        clean_uid = _clean_user_id(user_id)
+        if not clean_uid:
+            return []
+
         today_date = date.today().isoformat()
-        try:
-            query = self.client.table(self._attendance_table).select("*").gte("created_at", f"{today_date}T00:00:00")
-            if pen_id:
-                query = query.eq("pen_id", str(pen_id).strip())
-            response = query.order("created_at", desc=True).execute()
-            if response.data is not None:
-                return response.data
-        except Exception as e:
-            logger.warning(f"Error fetching today's attendance: {e}")
+        clean_pen = str(pen_id).strip() if pen_id else None
+        if _is_valid_uuid(clean_uid):
+            try:
+                query = (
+                    self.client.table(self._attendance_table)
+                    .select("*")
+                    .eq("user_id", clean_uid)
+                    .gte("created_at", f"{today_date}T00:00:00")
+                )
+                if clean_pen:
+                    query = query.eq("pen_id", clean_pen)
+                response = query.order("created_at", desc=True).execute()
+                if response.data is not None:
+                    return response.data
+            except Exception as e:
+                logger.warning(f"Error fetching today's attendance: {e}")
 
         today_logs = []
         for log in _ATTENDANCE_FALLBACK:
+            if log.get("user_id") != clean_uid:
+                continue
             log_time = str(log.get("created_at", ""))
             if log_time.startswith(today_date):
-                if not pen_id or log.get("pen_id") == pen_id:
+                if not clean_pen or log.get("pen_id") == clean_pen:
                     today_logs.append(log)
         return today_logs
 
-    def get_attendance_history(self, staff_id: Optional[str] = None, limit: int = 20) -> list[dict[str, Any]]:
-        """Retrieve recent attendance history."""
-        try:
-            query = self.client.table(self._attendance_table).select("*")
-            if staff_id:
-                query = query.eq("staff_id", staff_id.strip())
-            response = query.order("created_at", desc=True).limit(limit).execute()
-            if response.data:
-                return response.data
-        except Exception as e:
-            logger.warning(f"Error fetching attendance history: {e}")
+    def get_attendance_history(
+        self,
+        staff_id: Optional[str] = None,
+        limit: int = 20,
+        user_id: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """Retrieve recent attendance history, strictly scoped to user_id."""
+        clean_uid = _clean_user_id(user_id)
+        if not clean_uid:
+            return []
 
-        history = [l for l in _ATTENDANCE_FALLBACK if not staff_id or l.get("staff_id") == staff_id]
+        clean_staff = staff_id.strip() if staff_id else None
+        if _is_valid_uuid(clean_uid):
+            try:
+                query = self.client.table(self._attendance_table).select("*").eq("user_id", clean_uid)
+                if clean_staff:
+                    query = query.eq("staff_id", clean_staff)
+                response = query.order("created_at", desc=True).limit(limit).execute()
+                if response.data is not None:
+                    return response.data
+            except Exception as e:
+                logger.warning(f"Error fetching attendance history: {e}")
+
+        history = [
+            l for l in _ATTENDANCE_FALLBACK
+            if l.get("user_id") == clean_uid and (not clean_staff or l.get("staff_id") == clean_staff)
+        ]
         return history[:limit]
 
-    def get_attendance_by_date(self, target_date: str, pen_id: Optional[str] = None) -> list[dict[str, Any]]:
-        """Get all attendance logs for a specific YYYY-MM-DD date."""
-        try:
-            query = (
-                self.client.table(self._attendance_table)
-                .select("*")
-                .gte("created_at", f"{target_date}T00:00:00")
-                .lte("created_at", f"{target_date}T23:59:59+23:59")
-            )
-            if pen_id:
-                query = query.eq("pen_id", str(pen_id).strip())
-            response = query.order("created_at", desc=False).execute()
-            if response.data is not None:
-                return response.data
-        except Exception as e:
-            logger.warning(f"Error fetching attendance for {target_date}: {e}")
+    def get_attendance_by_date(
+        self,
+        target_date: str,
+        pen_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """Get all attendance logs for a specific YYYY-MM-DD date, strictly scoped to user_id."""
+        clean_uid = _clean_user_id(user_id)
+        if not clean_uid:
+            return []
+
+        clean_pen = str(pen_id).strip() if pen_id else None
+        if _is_valid_uuid(clean_uid):
+            try:
+                query = (
+                    self.client.table(self._attendance_table)
+                    .select("*")
+                    .eq("user_id", clean_uid)
+                    .gte("created_at", f"{target_date}T00:00:00")
+                    .lte("created_at", f"{target_date}T23:59:59+23:59")
+                )
+                if clean_pen:
+                    query = query.eq("pen_id", clean_pen)
+                response = query.order("created_at", desc=False).execute()
+                if response.data is not None:
+                    return response.data
+            except Exception as e:
+                logger.warning(f"Error fetching attendance for {target_date}: {e}")
 
         logs = []
         for log in _ATTENDANCE_FALLBACK:
+            if log.get("user_id") != clean_uid:
+                continue
             if str(log.get("created_at", "")).startswith(target_date):
-                if not pen_id or log.get("pen_id") == pen_id:
+                if not clean_pen or log.get("pen_id") == clean_pen:
                     logs.append(log)
         return logs
 
-    def update_staff_wage(self, staff_id: str, daily_wage: float) -> Optional[dict[str, Any]]:
-        """Update `daily_wage` for a staff member in `staff` table."""
+    def update_staff_wage(
+        self,
+        staff_id: str,
+        daily_wage: float,
+        user_id: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Update `daily_wage` for a staff member in `staff` table, strictly scoped to user_id."""
+        clean_uid = _clean_user_id(user_id)
+        if not clean_uid:
+            return None
+
         clean_id = staff_id.strip()
         wage_int = max(0, int(daily_wage))
-        found = False
         for s in _STAFF_FALLBACK:
-            if s.get("id") == clean_id:
+            if s.get("id") == clean_id and s.get("user_id") == clean_uid:
                 s["daily_wage"] = wage_int
-                found = True
-        if not found:
-            _STAFF_FALLBACK.append({"id": clean_id, "daily_wage": wage_int})
-        try:
-            res = (
-                self.client.table(self._staff_table)
-                .update({"daily_wage": wage_int})
-                .eq("id", clean_id)
-                .execute()
-            )
-            if res.data and len(res.data) > 0:
-                return res.data[0]
-        except Exception as e:
-            logger.warning(f"Could not update daily_wage in Supabase for {clean_id}: {e}")
-        staff_obj = self.get_by_id(clean_id)
+
+        if _is_valid_uuid(clean_uid):
+            try:
+                res = (
+                    self.client.table(self._staff_table)
+                    .update({"daily_wage": wage_int})
+                    .eq("id", clean_id)
+                    .eq("user_id", clean_uid)
+                    .execute()
+                )
+                if res.data and len(res.data) > 0:
+                    return res.data[0]
+            except Exception as e:
+                logger.warning(f"Could not update daily_wage in Supabase for {clean_id}: {e}")
+
+        staff_obj = self.get_by_id(clean_id, user_id=clean_uid)
         if staff_obj is not None:
             staff_obj["daily_wage"] = wage_int
         return staff_obj

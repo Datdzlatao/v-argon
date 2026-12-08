@@ -313,14 +313,11 @@ def get_crops_harvest() -> str:
 @mcp.resource("resource://staff/today")
 def get_today_staff_attendance() -> str:
     """
-    MCP Resource: Danh sách nhân sự trang trại đã có mặt / điểm danh hôm nay tại các chuồng của user_id hiện tại.
+    MCP Resource: Danh sách nhân sự trang trại đã có mặt / điểm danh hôm nay của user_id hiện tại.
     """
     try:
         uid = get_active_user_id()
-        attendance = staff_repo.get_today_attendance()
-        if uid:
-            allowed_ids = _get_authorized_pen_ids(uid) or set()
-            attendance = [a for a in attendance if str(a.get("pen_id")) in allowed_ids]
+        attendance = staff_repo.get_today_attendance(user_id=uid)
         if not attendance:
             return "Hôm nay chưa có nhân sự nào điểm danh vào ca."
         return json.dumps(attendance, ensure_ascii=False, default=str, indent=2)
@@ -331,14 +328,11 @@ def get_today_staff_attendance() -> str:
 @mcp.resource("resource://staff/list")
 def get_all_staff_resource() -> str:
     """
-    MCP Resource: Danh sách nhân sự trang trại phụ trách các chuồng của user_id hiện tại.
+    MCP Resource: Danh sách nhân sự trang trại của user_id hiện tại.
     """
     try:
         uid = get_active_user_id()
-        staff_members = staff_repo.list_all()
-        if uid:
-            allowed_ids = _get_authorized_pen_ids(uid) or set()
-            staff_members = [s for s in staff_members if str(s.get("pen_id")) in allowed_ids]
+        staff_members = staff_repo.list_all(user_id=uid)
         return json.dumps(staff_members, ensure_ascii=False, default=str, indent=2)
     except Exception as e:
         return f"Lỗi đọc danh sách nhân sự: {str(e)}"
@@ -1082,10 +1076,7 @@ def get_staff_list(pen_id: str = "") -> str:
             if not allowed:
                 return pen_or_err
             clean_pen = pen_or_err
-        staff = staff_repo.list_all(pen_id=clean_pen)
-        if uid and not clean_pen:
-            allowed_ids = _get_authorized_pen_ids(uid) or set()
-            staff = [s for s in staff if str(s.get("pen_id")) in allowed_ids]
+        staff = staff_repo.list_all(pen_id=clean_pen, user_id=uid)
         if not staff:
             return f"Không tìm thấy nhân sự nào thuộc khu vực/chuồng '{pen_id}'." if pen_id else "Chưa có nhân sự nào trong khu vực của bạn."
         return json.dumps(staff, ensure_ascii=False, default=str, indent=2)
@@ -1114,7 +1105,7 @@ def check_in_staff_face(
         allowed, pen_or_err = _check_pen_access(target_pen, uid)
         if not allowed:
             return pen_or_err
-        staff_member = staff_repo.get_by_id(staff_id)
+        staff_member = staff_repo.get_by_id(staff_id, user_id=uid)
         if not staff_member:
             return f"❌ Không tìm thấy nhân sự có mã '{staff_id}' trong hệ thống."
 
@@ -1127,6 +1118,7 @@ def check_in_staff_face(
             confidence=0.98,
             is_real=True,
             note=note or "Điểm danh FaceID thành công qua AI Agent",
+            user_id=uid,
         )
 
         _notify_websocket_safe("staff_checkin", record)
@@ -1146,12 +1138,8 @@ def get_today_attendance_summary() -> str:
     """
     try:
         uid = get_active_user_id()
-        attendance = staff_repo.get_today_attendance()
-        all_staff = staff_repo.list_all()
-        if uid:
-            allowed_ids = _get_authorized_pen_ids(uid) or set()
-            attendance = [a for a in attendance if str(a.get("pen_id")) in allowed_ids]
-            all_staff = [s for s in all_staff if str(s.get("pen_id")) in allowed_ids]
+        attendance = staff_repo.get_today_attendance(user_id=uid)
+        all_staff = staff_repo.list_all(user_id=uid)
         present_ids = {a.get("staff_id") for a in attendance}
 
         summary = {

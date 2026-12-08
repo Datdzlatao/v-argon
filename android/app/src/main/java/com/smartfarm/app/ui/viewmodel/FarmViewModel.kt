@@ -336,7 +336,13 @@ class FarmViewModel(
 
     fun loadPens() {
         viewModelScope.launch {
-            val list = repository.getPens(_currentMode.value, _userSession.value?.userId)
+            val rawList = repository.getPens(_currentMode.value, _userSession.value?.userId)
+            val list = rawList.map { p ->
+                val resolvedScale = p.scale?.takeIf { it.isNotBlank() }
+                    ?: sessionManager.getPenScale(p.id)
+                    ?: "large"
+                p.copy(scale = resolvedScale)
+            }
             _pens.value = list
             if (list.isNotEmpty()) {
                 val current = _currentPenId.value
@@ -487,16 +493,44 @@ class FarmViewModel(
     // ==========================================
     // PENS & AREAS (CREATE / DELETE)
     // ==========================================
-    fun addPen(id: String, name: String, type: String, cameraUrl: String, webcamUrl: String = "0") {
+    fun addPen(
+        id: String,
+        name: String,
+        type: String,
+        scale: String = "small_medium",
+        cameraUrl: String = "",
+        webcamUrl: String = "0"
+    ) {
         viewModelScope.launch {
-            val pen = Pen(id = id, name = name, type = type, userId = _userSession.value?.userId, cameraUrl = cameraUrl, webcamUrl = webcamUrl)
+            sessionManager.savePenScale(id.trim(), scale)
+            val pen = Pen(
+                id = id,
+                name = name,
+                type = type,
+                scale = scale,
+                userId = _userSession.value?.userId,
+                cameraUrl = cameraUrl,
+                webcamUrl = webcamUrl
+            )
             val ok = repository.createPen(pen)
             if (ok) {
                 loadPens()
-                showToast("Đã thêm phân khu mới: $name")
+                val scaleLabel = if (scale == "large") "Quy mô lớn" else "Quy mô nhỏ, vừa"
+                showToast("Đã thêm phân khu mới: $name ($scaleLabel)")
             } else {
                 showToast("Tạo khu vực thất bại, kiểm tra lại mã khu vực!")
             }
+        }
+    }
+
+    fun upgradePenScale(penId: String) {
+        viewModelScope.launch {
+            sessionManager.savePenScale(penId, "large")
+            _pens.value = _pens.value.map { p ->
+                if (p.id == penId) p.copy(scale = "large") else p
+            }
+            repository.updatePenScale(penId, "large")
+            showToast("Đã nâng cấp lên Quy mô lớn — Mở khóa Giám sát hành động & Chấm công!")
         }
     }
 
@@ -747,19 +781,26 @@ class FarmViewModel(
     // Staff & Attendance
     fun loadStaff() {
         viewModelScope.launch {
-            _staffList.value = repository.getStaffList()
+            _staffList.value = repository.getStaffList(_userSession.value?.userId)
         }
     }
 
     fun loadAttendance() {
         viewModelScope.launch {
-            _attendanceHistory.value = repository.getAttendanceHistory()
+            _attendanceHistory.value = repository.getAttendanceHistory(_userSession.value?.userId)
         }
     }
 
     fun checkInStaff(staffId: String, staffName: String, checkType: String, note: String?) {
         viewModelScope.launch {
-            repository.checkInStaff(staffId, staffName, _currentPenId.value, checkType, note)
+            repository.checkInStaff(
+                staffId = staffId,
+                staffName = staffName,
+                penId = _currentPenId.value,
+                checkType = checkType,
+                note = note,
+                userId = _userSession.value?.userId
+            )
             loadAttendance()
             showToast("✅ Đã ghi nhận điểm danh: $staffName ($checkType)")
         }
@@ -1098,7 +1139,16 @@ class FarmViewModel(
         phaiBytes: ByteArray? = null
     ) {
         viewModelScope.launch {
-            val (_, msg) = repository.enrollStaffFace(staffId, name, role, penId, thangBytes, traiBytes, phaiBytes)
+            val (_, msg) = repository.enrollStaffFace(
+                staffId = staffId,
+                name = name,
+                role = role,
+                penId = penId,
+                thangBytes = thangBytes,
+                traiBytes = traiBytes,
+                phaiBytes = phaiBytes,
+                userId = _userSession.value?.userId
+            )
             loadStaff()
             showToast(msg)
         }
