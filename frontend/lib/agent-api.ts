@@ -1192,7 +1192,7 @@ export async function getCameraLatestTelemetryAPI(): Promise<any> {
   try {
     const res = await fetch(`${FACE_API_URL}/api/v1/camera/latest`, {
       cache: 'no-store',
-      signal: AbortSignal.timeout(800)
+      signal: AbortSignal.timeout(2500)
     });
     if (res.ok) return await res.json();
   } catch {}
@@ -1200,7 +1200,7 @@ export async function getCameraLatestTelemetryAPI(): Promise<any> {
   try {
     const res = await fetch(`${BACKEND_URL}/api/camera/latest`, {
       cache: 'no-store',
-      signal: AbortSignal.timeout(800)
+      signal: AbortSignal.timeout(2500)
     });
     if (!res.ok) return null;
     return await res.json();

@@ -107,6 +107,7 @@ _cors_origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|.*\.ts\.net|.*\.vercel\.app)(:\d+)?",
     allow_credentials="*" not in _cors_origins,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
