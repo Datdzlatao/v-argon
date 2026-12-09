@@ -30,6 +30,8 @@ import {
   Briefcase,
   Lock,
   Building2,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 import './ios.css';
 import { supabase } from '../../lib/supabase';
@@ -61,6 +63,8 @@ import {
   NewsfeedItem,
   fileToBase64,
   diagnoseDiseaseWithBase64,
+  updatePenMetadataAPI,
+  deletePenAPI,
 } from '../../lib/agent-api';
 
 type TabKey = 'home' | 'camera' | 'attendance' | 'manage' | 'chat';
@@ -109,6 +113,30 @@ function formatActionLabel(telemetry: any): { title: string; reason?: string } {
     return { title: '👀 Đang giám sát (Chưa phát hiện hành động)', reason };
   }
   return { title: `🎬 Hành động: ${raw}`, reason };
+}
+
+function evaluateEnvThresholds(envData: any, penType?: string): string[] {
+  if (!envData || typeof envData !== 'object') return [];
+  const temp = Number(envData.temperature);
+  const hum = Number(envData.humidity);
+  const smell = Number(envData.smell_level ?? envData.nh3);
+  const isCultivation = penType === 'cultivation' || penType === 'crops' || penType === 'greenhouse';
+  const issues: string[] = [];
+
+  if (!Number.isNaN(temp)) {
+    const maxTemp = isCultivation ? 40 : 35;
+    if (temp >= maxTemp) issues.push(`Nóng quá ngưỡng (${temp}°C)`);
+    else if (temp > 0 && temp < 15) issues.push(`Nhiệt độ quá thấp (${temp}°C)`);
+  }
+  if (!Number.isNaN(hum)) {
+    if (hum >= 90) issues.push(`Độ ẩm cao quá ngưỡng (${hum}%)`);
+    else if (hum > 0 && hum < 40) issues.push(`Độ ẩm quá thấp (${hum}%)`);
+  }
+  if (!Number.isNaN(smell)) {
+    if (!isCultivation && smell >= 400) issues.push(`Mùi hôi / NH₃ nguy hiểm (${smell})`);
+    else if (isCultivation && smell <= 30) issues.push(`Độ ẩm đất khô cằn (${smell}%)`);
+  }
+  return issues;
 }
 
 export default function IosPwaPage() {
@@ -168,11 +196,23 @@ export default function IosPwaPage() {
   const chatFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const currentPen = pens.find((p) => p.id === currentPenId) || pens[0];
+  const thresholdIssues = evaluateEnvThresholds(env, currentPen?.type);
+  const lastThresholdKeyRef = useRef<string>('');
 
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3000);
   };
+
+  useEffect(() => {
+    const key = `${currentPenId}:${thresholdIssues.join('|')}`;
+    if (thresholdIssues.length > 0 && lastThresholdKeyRef.current !== key) {
+      lastThresholdKeyRef.current = key;
+      showToast(`⚠️ ${thresholdIssues[0]}`);
+    } else if (thresholdIssues.length === 0) {
+      lastThresholdKeyRef.current = '';
+    }
+  }, [currentPenId, thresholdIssues.join('|')]);
 
   useEffect(() => {
     const standalone =
@@ -458,6 +498,35 @@ function getOrCreateIosUserId(): string {
     } catch {
       showToast('Lỗi tạo bản tin');
     }
+  };
+
+  const handleRenamePen = async (penId: string, currentName: string) => {
+    const nextName = window.prompt('Nhập tên mới cho chuồng/vườn:', currentName)?.trim();
+    if (!nextName || nextName === currentName.trim()) return;
+    setPens((prev) => prev.map((p) => (p.id === penId ? { ...p, name: nextName } : p)));
+    try {
+      await supabase.from('pens').update({ name: nextName }).eq('id', penId);
+    } catch {}
+    try {
+      await updatePenMetadataAPI(penId, { name: nextName });
+    } catch {}
+    showToast(`✅ Đã đổi tên thành "${nextName}"`);
+  };
+
+  const handleDeletePen = async (penId: string, penName: string) => {
+    if (!window.confirm(`Bạn có chắc muốn xóa khu vực "${penName}" (${penId})?`)) return;
+    const remaining = pens.filter((p) => p.id !== penId);
+    setPens(remaining);
+    if (currentPenId === penId) {
+      setCurrentPenId(remaining[0]?.id || '');
+    }
+    try {
+      await supabase.from('pens').delete().eq('id', penId);
+    } catch {}
+    try {
+      await deletePenAPI(penId, session?.user?.id || getOrCreateIosUserId());
+    } catch {}
+    showToast(`🗑️ Đã xóa "${penName}"`);
   };
 
   const handleChatImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -756,21 +825,47 @@ function getOrCreateIosUserId(): string {
         </div>
 
         {pens.length > 0 && (
-          <div className="px-4 pb-2.5 flex gap-2 overflow-x-auto no-scrollbar">
+          <div className="px-4 pb-2.5 flex items-center gap-2 overflow-x-auto no-scrollbar">
             {pens.map((pen) => {
               const selected = pen.id === currentPenId;
               return (
-                <button
+                <div
                   key={pen.id}
-                  onClick={() => setCurrentPenId(pen.id)}
-                  className={`shrink-0 px-3.5 py-1.5 rounded-full text-[13px] font-semibold transition ${
+                  className={`shrink-0 flex items-center gap-1 rounded-full transition ${
                     selected
-                      ? 'bg-emerald-600 text-white shadow-sm'
+                      ? 'bg-emerald-600 text-white shadow-sm pr-1.5'
                       : 'bg-black/[0.06] text-slate-700 active:bg-black/10'
                   }`}
                 >
-                  {pen.name}
-                </button>
+                  <button
+                    onClick={() => setCurrentPenId(pen.id)}
+                    className="px-3.5 py-1.5 text-[13px] font-semibold"
+                  >
+                    {pen.name}
+                  </button>
+                  {selected && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleRenamePen(pen.id, pen.name)}
+                        aria-label="Đổi tên khu vực"
+                        className="w-6 h-6 rounded-full bg-white/20 active:bg-white/30 flex items-center justify-center"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                      {pens.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePen(pen.id, pen.name)}
+                          aria-label="Xóa khu vực"
+                          className="w-6 h-6 rounded-full bg-rose-500/80 active:bg-rose-600 flex items-center justify-center"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -858,12 +953,26 @@ function getOrCreateIosUserId(): string {
               </section>
             )}
 
-            {alerts.length > 0 && (
+            {(thresholdIssues.length > 0 || alerts.length > 0) && (
               <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3.5 flex items-start gap-2.5">
                 <Bell className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-                <div className="text-[13px] text-rose-900">
-                  <strong className="block">{alerts[0].alert_type || 'Cảnh báo hệ thống'}</strong>
-                  <span>{alerts[0].message}</span>
+                <div className="text-[13px] text-rose-900 space-y-1">
+                  {thresholdIssues.length > 0 && (
+                    <div>
+                      <strong className="block text-rose-700">⚠️ Cảnh báo vượt ngưỡng ({currentPen?.name || 'Khu vực'})</strong>
+                      <ul className="list-disc list-inside text-[12px]">
+                        {thresholdIssues.map((issue, idx) => (
+                          <li key={idx}>{issue}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {alerts.length > 0 && (
+                    <div>
+                      <strong className="block">{alerts[0].alert_type || 'Cảnh báo hệ thống'}</strong>
+                      <span>{alerts[0].message}</span>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

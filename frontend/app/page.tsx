@@ -8,6 +8,7 @@ import {
   triggerDailyBriefing, 
   controlDeviceViaAPI,
   updatePenMetadataAPI,
+  deletePenAPI,
   fetchNewsfeedState,
   executeNewsfeedQuickApi,
   NewsfeedItem,
@@ -273,6 +274,49 @@ export default function Home() {
     } else {
       showRealtimeNotification('pens', 'Đã chuyển về Quy mô nhỏ, vừa — Đã ẩn Giám sát hành động & Chấm công.');
     }
+  };
+
+  const handleRenamePen = async (penId: string, currentName: string) => {
+    const nextName = window.prompt('Nhập tên mới cho chuồng/vườn:', currentName)?.trim();
+    if (!nextName || nextName === currentName.trim()) return;
+    setPens((prev) => prev.map((p) => (p.id === penId ? { ...p, name: nextName } : p)));
+    try {
+      await supabase.from('pens').update({ name: nextName }).eq('id', penId);
+    } catch {}
+    try {
+      await updatePenMetadataAPI(penId, { name: nextName });
+    } catch {}
+    showRealtimeNotification('pens', `Đã đổi tên khu vực thành "${nextName}"`);
+  };
+
+  const handleDeletePen = async (penId: string, penName: string) => {
+    const label = currentMode === 'cultivation' ? 'vườn' : 'chuồng';
+    if (!confirm(`Bạn có chắc muốn xóa ${label} "${penName}" (${penId})?`)) return;
+
+    const remaining = pens.filter((p) => p.id !== penId);
+    setPens(remaining);
+    userPenIdsRef.current = new Set(remaining.map((p) => String(p.id).trim().toLowerCase()));
+
+    if (currentPenId === penId) {
+      const nextPenId = remaining[0]?.id || '';
+      setCurrentPenId(nextPenId);
+      currentPenIdRef.current = nextPenId;
+      if (nextPenId) {
+        await loadPenData(nextPenId);
+      } else {
+        setDevices([]);
+        setAnimals([]);
+        setCrops([]);
+      }
+    }
+
+    try {
+      await supabase.from('pens').delete().eq('id', penId);
+    } catch {}
+    try {
+      await deletePenAPI(penId, activeUserIdRef.current);
+    } catch {}
+    showRealtimeNotification('pens', `Đã xóa ${label} "${penName}"`);
   };
 
   // Target item for detailed modal views
@@ -1281,6 +1325,8 @@ export default function Home() {
             loadPenData(pId);
           }}
           onOpenAddPenModal={() => setModalOpen({ ...modalOpen, addPen: true })}
+          onRenamePen={handleRenamePen}
+          onDeletePen={handleDeletePen}
         />
 
         {/* Center Column */}
@@ -1304,6 +1350,8 @@ export default function Home() {
               loadPenData(pId);
             }}
             onOpenAddPenModal={() => setModalOpen({ ...modalOpen, addPen: true })}
+            onRenamePen={handleRenamePen}
+            onDeletePen={handleDeletePen}
           />
 
           {dashboardTab === 'home' && (

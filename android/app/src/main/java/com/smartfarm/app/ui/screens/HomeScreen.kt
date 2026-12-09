@@ -77,6 +77,7 @@ fun HomeScreen(
                 currentPenId = currentPenId,
                 onSelectPen = { viewModel.selectPen(it) },
                 onOpenAddPenModal = { showAddPenDialog = true },
+                onRenamePen = { id, newName -> viewModel.renamePen(id, newName) },
                 onDeletePen = { viewModel.deletePen(it) }
             )
 

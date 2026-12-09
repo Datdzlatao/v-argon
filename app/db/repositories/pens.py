@@ -241,3 +241,24 @@ class PensRepository:
                 logger.warning(f"Safe update failed: {e2}")
 
         return pen
+
+    def delete_pen(self, pen_id: str, user_id: Optional[str] = None) -> bool:
+        """Delete a pen/zone from Supabase and fallback caches."""
+        clean_id = pen_id.strip()
+        existing = self.get_by_id(clean_id, user_id=user_id)
+        if not existing:
+            return False
+
+        try:
+            query = self.client.table(self._table).delete().eq("id", clean_id)
+            if user_id and _is_valid_uuid(user_id):
+                query = query.eq("user_id", str(user_id).strip())
+            query.execute()
+        except Exception as e:
+            logger.warning(f"Error deleting pen in Supabase: {e}")
+
+        _PENS_FALLBACK[:] = [p for p in _PENS_FALLBACK if str(p.get("id", "")).strip() != clean_id]
+        _PEN_SCALES.pop(clean_id, None)
+        _PEN_CAMERAS.pop(clean_id, None)
+        _PEN_WEBCAMS.pop(clean_id, None)
+        return True

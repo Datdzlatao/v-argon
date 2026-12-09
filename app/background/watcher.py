@@ -204,6 +204,9 @@ async def env_watcher_loop(interval_seconds: int = 15):
                 if h_curr < MIN_HUMIDITY:
                     reasons.append(f"Độ ẩm quá thấp ({h_curr}% < {MIN_HUMIDITY}%)")
                     auto_actions.append(("turn_on", "phun sương"))
+                elif h_curr > MAX_HUMIDITY:
+                    reasons.append(f"Độ ẩm quá cao ({h_curr}% > {MAX_HUMIDITY}%)")
+                    auto_actions.append(("turn_on", "quạt"))
                 if s_curr >= MAX_SMELL_LEVEL:
                     reasons.append(f"Nồng độ mùi / khí amoniac cao nguy hiểm ({s_curr} >= {MAX_SMELL_LEVEL})")
                     auto_actions.append(("turn_on", "quạt"))

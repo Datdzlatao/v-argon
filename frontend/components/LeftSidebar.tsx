@@ -9,6 +9,8 @@ import {
   AlertTriangle,
   PawPrint,
   Sprout,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 
 interface LeftSidebarProps {
@@ -19,6 +21,8 @@ interface LeftSidebarProps {
   currentPenId: string;
   onSelectPen: (penId: string) => void;
   onOpenAddPenModal: () => void;
+  onRenamePen?: (penId: string, currentName: string) => void;
+  onDeletePen?: (penId: string, penName: string) => void;
 }
 
 export default function LeftSidebar({
@@ -29,6 +33,8 @@ export default function LeftSidebar({
   currentPenId,
   onSelectPen,
   onOpenAddPenModal,
+  onRenamePen,
+  onDeletePen,
 }: LeftSidebarProps) {
   return (
     <aside className="hidden lg:block lg:col-span-3 space-y-4 sticky top-20 self-start">
@@ -129,6 +135,32 @@ export default function LeftSidebar({
                       Quy mô lớn
                     </span>
                   ) : null}
+                  {onRenamePen && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRenamePen(pen.id, pen.name);
+                      }}
+                      title="Đổi tên khu vực"
+                      className="p-1 rounded-md text-slate-400 hover:text-emerald-700 hover:bg-emerald-100/70 transition cursor-pointer"
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </button>
+                  )}
+                  {onDeletePen && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeletePen(pen.id, pen.name);
+                      }}
+                      title="Xóa khu vực"
+                      className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
                   {hasAlert && <AlertTriangle className="w-3.5 h-3.5 text-rose-500 shrink-0" />}
                   <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
                 </div>

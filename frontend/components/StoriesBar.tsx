@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { Plus, AlertCircle, Thermometer, Droplets, PawPrint, Sprout } from 'lucide-react';
+import { Plus, AlertCircle, Thermometer, Droplets, PawPrint, Sprout, Pencil, Trash2 } from 'lucide-react';
 
 interface PenStory {
   id: string;
@@ -17,6 +17,8 @@ interface StoriesBarProps {
   currentPenId: string;
   onSelectPen: (penId: string) => void;
   onOpenAddPenModal: () => void;
+  onRenamePen?: (penId: string, currentName: string) => void;
+  onDeletePen?: (penId: string, penName: string) => void;
 }
 
 export default function StoriesBar({
@@ -24,6 +26,8 @@ export default function StoriesBar({
   currentPenId,
   onSelectPen,
   onOpenAddPenModal,
+  onRenamePen,
+  onDeletePen,
 }: StoriesBarProps) {
   return (
     <div className="w-full overflow-x-auto pb-1 no-scrollbar">
@@ -114,6 +118,51 @@ export default function StoriesBar({
                   </span>
                 ) : null}
               </div>
+
+              {(onRenamePen || onDeletePen) && (
+                <div className="absolute top-11 right-2.5 z-10 flex items-center gap-1 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition">
+                  {onRenamePen && (
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRenamePen(pen.id, pen.name);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.stopPropagation();
+                          onRenamePen(pen.id, pen.name);
+                        }
+                      }}
+                      title="Đổi tên khu vực"
+                      className="w-6 h-6 rounded-md bg-black/50 hover:bg-emerald-600 text-white flex items-center justify-center backdrop-blur-sm transition cursor-pointer"
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </span>
+                  )}
+                  {onDeletePen && (
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeletePen(pen.id, pen.name);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.stopPropagation();
+                          onDeletePen(pen.id, pen.name);
+                        }
+                      }}
+                      title="Xóa khu vực"
+                      className="w-6 h-6 rounded-md bg-black/50 hover:bg-rose-600 text-white flex items-center justify-center backdrop-blur-sm transition cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </span>
+                  )}
+                </div>
+              )}
 
               {/* Bottom Metrics */}
               <div className="absolute inset-x-0 bottom-0 p-2.5 z-10">

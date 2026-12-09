@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,10 +34,48 @@ fun PenStoriesCarousel(
     currentPenId: String,
     onSelectPen: (String) -> Unit,
     onOpenAddPenModal: () -> Unit,
+    onRenamePen: ((String, String) -> Unit)? = null,
     onDeletePen: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var penToDelete by remember { mutableStateOf<Pen?>(null) }
+    var penToRename by remember { mutableStateOf<Pen?>(null) }
+    var renameText by remember { mutableStateOf("") }
+
+    if (penToRename != null) {
+        AlertDialog(
+            onDismissRequest = { penToRename = null },
+            title = { Text("Đổi Tên Khu Vực") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("Tên chuồng / vườn mới") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = renameText.trim()
+                        if (trimmed.isNotEmpty()) {
+                            penToRename?.let { onRenamePen?.invoke(it.id, trimmed) }
+                        }
+                        penToRename = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = FarmPrimary)
+                ) {
+                    Text("Lưu Tên")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { penToRename = null }) {
+                    Text("Hủy")
+                }
+            }
+        )
+    }
 
     if (penToDelete != null) {
         AlertDialog(
@@ -188,6 +227,22 @@ fun PenStoriesCarousel(
                             }
                         } else if (isSelected) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (onRenamePen != null) {
+                                    IconButton(
+                                        onClick = {
+                                            renameText = pen.name
+                                            penToRename = pen
+                                        },
+                                        modifier = Modifier.size(22.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = "Đổi tên phân khu",
+                                            tint = FarmPrimary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
                                 if (onDeletePen != null && pens.size > 1) {
                                     IconButton(
                                         onClick = { penToDelete = pen },

@@ -64,6 +64,7 @@ class FarmViewModel(
     // Alerts
     private val _activeAlerts = MutableStateFlow<List<String>>(emptyList())
     val activeAlerts: StateFlow<List<String>> = _activeAlerts.asStateFlow()
+    private var lastThresholdAlertKey: String = ""
 
     private val _isMuted = MutableStateFlow(false)
     val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
@@ -180,7 +181,10 @@ class FarmViewModel(
                     }
                     "alert" -> {
                         val msg = packet.data?.get("message")?.asString ?: "Cảnh báo môi trường mới!"
-                        _activeAlerts.value = listOf(msg)
+                        val alertPenId = packet.data?.get("pen_id")?.takeIf { !it.isJsonNull }?.asString?.trim()
+                        if (alertPenId.isNullOrEmpty() || alertPenId == _currentPenId.value) {
+                            _activeAlerts.value = listOf(msg)
+                        }
                         showToast("⚠️ $msg")
                         loadNewsfeed(null)
                     }
@@ -458,11 +462,20 @@ class FarmViewModel(
         val issues = mutableListOf<String>()
         val isLivestock = _currentMode.value == "livestock"
         if (env.temp >= if (isLivestock) 35.0 else 40.0) issues.add("Nhiệt độ quá cao (${env.temp}°C)")
+        else if (env.temp > 0.0 && env.temp < 15.0) issues.add("Nhiệt độ quá thấp (${env.temp}°C)")
         if (env.hum >= 90.0) issues.add("Độ ẩm cao quá ngưỡng (${env.hum}%)")
+        else if (env.hum > 0.0 && env.hum < 40.0) issues.add("Độ ẩm quá thấp (${env.hum}%)")
         if (isLivestock && env.smell >= 400.0) issues.add("Mùi hôi chuồng trại cao (${env.smell})")
         if (!isLivestock && env.smell <= 30.0) issues.add("Độ ẩm đất khô cằn (${env.smell}%)")
 
         _activeAlerts.value = issues
+        val key = "${_currentPenId.value}:${issues.joinToString("|")}"
+        if (issues.isNotEmpty() && lastThresholdAlertKey != key) {
+            lastThresholdAlertKey = key
+            showToast("⚠️ ${issues.first()}")
+        } else if (issues.isEmpty()) {
+            lastThresholdAlertKey = ""
+        }
     }
 
     // ==========================================
@@ -547,6 +560,22 @@ class FarmViewModel(
             }
             repository.updatePenScale(penId, "large")
             showToast("Đã nâng cấp lên Quy mô lớn — Mở khóa Giám sát hành động & Chấm công!")
+        }
+    }
+
+    fun renamePen(penId: String, newName: String) {
+        val cleanName = newName.trim()
+        if (cleanName.isBlank()) return
+        viewModelScope.launch {
+            val ok = repository.renamePen(penId, cleanName)
+            if (ok) {
+                _pens.value = _pens.value.map { p ->
+                    if (p.id == penId) p.copy(name = cleanName) else p
+                }
+                showToast("Đã đổi tên thành \"$cleanName\"")
+            } else {
+                showToast("Đổi tên khu vực thất bại!")
+            }
         }
     }
 

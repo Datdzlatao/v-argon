@@ -1311,6 +1311,18 @@ export async function updatePenMetadataAPI(
   return await res.json();
 }
 
+export async function deletePenAPI(penId: string, userId?: string | null): Promise<any> {
+  const query = userId ? `?user_id=${encodeURIComponent(userId)}` : '';
+  const res = await fetch(`${BACKEND_URL}/api/pens/${encodeURIComponent(penId)}${query}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Lỗi khi xóa chuồng/vườn');
+  }
+  return await res.json();
+}
+
 // ============================================================
 // V-ARGON OFFICE — END-OF-DAY SUMMARY AGENT API
 // ============================================================

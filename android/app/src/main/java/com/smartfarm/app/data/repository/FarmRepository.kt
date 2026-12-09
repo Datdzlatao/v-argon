@@ -156,6 +156,20 @@ class FarmRepository(
         }
     }
 
+    suspend fun renamePen(penId: String, newName: String): Boolean {
+        val trimmedId = penId.trim()
+        val cleanName = newName.trim()
+        if (cleanName.isBlank()) return false
+        try {
+            api.updatePenMetadata(trimmedId, mapOf("name" to cleanName))
+        } catch (_: Exception) {}
+        return try {
+            supabase.update("pens", "id", trimmedId, mapOf("name" to cleanName))
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     suspend fun deletePen(penId: String): Boolean {
         val trimmedId = penId.trim()
         try {

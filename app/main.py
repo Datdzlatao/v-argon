@@ -242,6 +242,21 @@ async def update_pen_metadata(pen_id: str, payload: PenUpdate):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.delete("/api/pens/{pen_id}", tags=["Pens"])
+async def delete_pen(pen_id: str, user_id: Optional[str] = Query(None)):
+    """Xóa chuồng nuôi hoặc khu vườn theo pen_id."""
+    try:
+        deleted = pens_repo.delete_pen(pen_id, user_id=user_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy chuồng {pen_id}")
+        await ws_manager.broadcast("pen_update", {"action": "delete", "pen_id": pen_id})
+        return {"status": "success", "pen_id": pen_id}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 
 @app.get("/api/pens/{pen_id}/details", tags=["Pens"])
 async def get_pen_details(pen_id: str, user_id: Optional[str] = Query(None)):
