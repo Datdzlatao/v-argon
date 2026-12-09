@@ -606,7 +606,9 @@ NHIỆM VỤ CỦA BẠN:
                 temperature=0.2,
             )
 
-            response = self._genai_client.models.generate_content(
+            # Chạy trong worker thread (ContextVar user_id được asyncio.to_thread sao chép tự động)
+            response = await asyncio.to_thread(
+                self._genai_client.models.generate_content,
                 model=self.settings.GEMINI_MODEL,
                 contents=user_message,
                 config=config,
@@ -778,7 +780,8 @@ NHIỆM VỤ CỦA BẠN:
         Directly inherits and enhances the workflow from stem/app/services/agent.py.
         """
         from app.services.rag_service import rag_service
-        return rag_service.diagnose_disease(
+        return await asyncio.to_thread(
+            rag_service.diagnose_disease,
             user_query=user_query,
             image_bytes=image_bytes,
             image_mime_type=content_type,

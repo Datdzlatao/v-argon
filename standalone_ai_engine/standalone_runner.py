@@ -59,20 +59,28 @@ class StandaloneVisionPipeline:
         self.uniform_checker = UniformChecker(use_person_detector=True)
         print("[PIPELINE] Khởi tạo các module AI thành công.")
 
-    def process_frame(self, frame: np.ndarray, weekday_override: Optional[int] = None) -> dict:
+    def process_frame(
+        self,
+        frame: np.ndarray,
+        weekday_override: Optional[int] = None,
+        use_temporal_tracking: bool = True,
+    ) -> dict:
         t0 = time.time()
         # 1. Nhận diện khuôn mặt
         face_results = self.face_engine.recognize(frame)
 
         # 2. Kiểm tra chống giả mạo cho từng khuôn mặt
+        # Chỉ bật temporal voting cho luồng video liên tục và cho ID đã định danh (không dùng chung "UNKNOWN")
         for fr in face_results:
             loc = fr["location"]
             if self.anti_spoof is not None and loc is not None:
-                stu_id = fr.get("student_id") or "UNKNOWN"
+                stu_id = fr.get("student_id") if use_temporal_tracking else None
+                if stu_id == "UNKNOWN":
+                    stu_id = None
                 liveness = self.anti_spoof.check_liveness(frame, loc, track_id=stu_id)
                 fr["liveness"] = liveness
             else:
-                fr["liveness"] = {"is_real": True, "status": "SKIPPED", "confidence": 1.0}
+                fr["liveness"] = {"is_real": False, "status": "NO_FACE_BOX", "confidence": 0.0}
 
         # 3. Kiểm tra đồng phục
         # Lấy vị trí khuôn mặt đầu tiên nếu có để hỗ trợ xác định thân người

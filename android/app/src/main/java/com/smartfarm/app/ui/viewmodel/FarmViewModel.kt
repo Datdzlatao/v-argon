@@ -149,10 +149,24 @@ class FarmViewModel(
         }
 
         loadInitialData()
-        startContinuousDataPolling()
+        if (savedSession != null) startSessionServices()
 
-        repository.webSocketManager.connect()
         observeWebSocketEvents()
+    }
+
+    /** Chỉ bật polling + WebSocket khi đã có phiên đăng nhập. */
+    private fun startSessionServices() {
+        startContinuousDataPolling()
+        repository.webSocketManager.connect()
+    }
+
+    private fun stopSessionServices() {
+        continuousDataPollJob?.cancel()
+        continuousDataPollJob = null
+        stopTelemetryPolling()
+        facePollJob?.cancel()
+        facePollJob = null
+        repository.webSocketManager.disconnect()
     }
 
     private fun observeWebSocketEvents() {
@@ -303,7 +317,7 @@ class FarmViewModel(
                         }
 
                         // Polling danh sách nhân sự điểm danh
-                        val updatedAttendance = repository.getAttendanceHistory()
+                        val updatedAttendance = repository.getAttendanceHistory(_userSession.value?.userId)
                         if (updatedAttendance.isNotEmpty() || _attendanceHistory.value.isNotEmpty()) {
                             _attendanceHistory.value = updatedAttendance
                         }
@@ -318,6 +332,8 @@ class FarmViewModel(
                     }
 
                     counter++
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.e("FarmViewModel", "continuousDataPolling error", e)
                 }
@@ -884,6 +900,11 @@ class FarmViewModel(
     }
 
     // Telemetry Polling (Port 8002)
+    private fun stopTelemetryPolling() {
+        telemetryPollJob?.cancel()
+        telemetryPollJob = null
+    }
+
     private fun startTelemetryPolling(penId: String) {
         telemetryPollJob?.cancel()
         telemetryPollJob = viewModelScope.launch {
@@ -915,6 +936,7 @@ class FarmViewModel(
         _userSession.value = session
         repository.setAuthToken(null)
         loadInitialData()
+        startSessionServices()
         showToast("Đăng nhập thành công: $email")
     }
 
@@ -934,6 +956,7 @@ class FarmViewModel(
                 sessionManager.saveSession(session)
                 _userSession.value = session
                 loadInitialData()
+                startSessionServices()
                 showToast("Chào mừng bạn trở lại, ${session.email}!")
             }.onFailure { err ->
                 authError.value = err.message ?: "Đăng nhập thất bại. Vui lòng kiểm tra lại thông tin."
@@ -976,11 +999,13 @@ class FarmViewModel(
         _userSession.value = demoSession
         repository.setAuthToken(null)
         loadInitialData()
+        startSessionServices()
         showToast("Đã kích hoạt chế độ Trải Nghiệm riêng biệt")
     }
 
     fun logout() {
         val currentToken = _userSession.value?.accessToken
+        stopSessionServices()
         viewModelScope.launch {
             repository.signOut(currentToken)
         }
@@ -1014,7 +1039,7 @@ class FarmViewModel(
 
     fun loadOperationLogs() {
         viewModelScope.launch {
-            _operationLogs.value = repository.getOperationLogs()
+            _operationLogs.value = repository.getOperationLogs(userId = _userSession.value?.userId)
         }
     }
 
@@ -1104,7 +1129,8 @@ class FarmViewModel(
                 animal.weight,
                 "kg",
                 _currentPenId.value,
-                "Xuất chuồng cá thể ${animal.id} (${animal.weight} kg)"
+                "Xuất chuồng cá thể ${animal.id} (${animal.weight} kg)",
+                _userSession.value?.userId
             )
             _animals.value = repository.getAnimals(_currentPenId.value)
             loadOperationLogs()
@@ -1121,7 +1147,8 @@ class FarmViewModel(
                 crop.quantity.toDouble(),
                 "cây",
                 _currentPenId.value,
-                "Thu hoạch vụ mùa ${crop.name} (${crop.quantity} cây)"
+                "Thu hoạch vụ mùa ${crop.name} (${crop.quantity} cây)",
+                _userSession.value?.userId
             )
             _crops.value = repository.getCrops(_currentPenId.value)
             loadOperationLogs()

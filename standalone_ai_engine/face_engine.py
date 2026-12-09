@@ -108,6 +108,7 @@ class FaceEngine:
         )
 
         self.current_input_size = (320, 320)
+        self._lock = threading.RLock()
         self.known_embeddings: List[np.ndarray] = []
         self.known_ids: List[str] = []
         self.known_names: List[str] = []
@@ -138,15 +139,16 @@ class FaceEngine:
             return None
         img_bgr = self._resize_max_dim(img_bgr, 1280)
         h, w = img_bgr.shape[:2]
-        self._update_detector_size(w, h)
-        _, faces = self.detector.detect(img_bgr)
-        if faces is None or len(faces) == 0:
-            return None
+        with self._lock:
+            self._update_detector_size(w, h)
+            _, faces = self.detector.detect(img_bgr)
+            if faces is None or len(faces) == 0:
+                return None
 
-        # Choose largest face
-        best_face = max(faces, key=lambda f: f[2] * f[3])
-        aligned = self.recognizer.alignCrop(img_bgr, best_face)
-        feature = self.recognizer.feature(aligned)
+            # Choose largest face
+            best_face = max(faces, key=lambda f: f[2] * f[3])
+            aligned = self.recognizer.alignCrop(img_bgr, best_face)
+            feature = self.recognizer.feature(aligned)
         norm = np.linalg.norm(feature)
         if norm > 1e-6:
             feature = feature / norm
@@ -210,9 +212,9 @@ class FaceEngine:
             except Exception as e:
                 print(f"[FACE ENGINE] Cache không đọc được ({e}), quét lại thư mục...")
 
-        self.known_ids.clear()
-        self.known_names.clear()
-        self.known_embeddings.clear()
+        new_ids: List[str] = []
+        new_names: List[str] = []
+        new_embeddings: List[np.ndarray] = []
         loaded_files = []
 
         print(f"[FACE ENGINE] Đang quét {len(files)} ảnh trong {self.faces_dir}...")
@@ -227,22 +229,27 @@ class FaceEngine:
 
             emb = self.extract_embedding_from_image(img)
             if emb is not None:
-                self.known_ids.append(stu_id)
-                self.known_names.append(stu_name)
-                self.known_embeddings.append(emb)
+                new_ids.append(stu_id)
+                new_names.append(stu_name)
+                new_embeddings.append(emb)
                 loaded_files.append(fname)
 
-        if self.known_ids:
+        with self._lock:
+            self.known_ids = new_ids
+            self.known_names = new_names
+            self.known_embeddings = new_embeddings
+
+        if new_ids:
             try:
                 os.makedirs(os.path.dirname(self.cache_path), exist_ok=True)
                 np.savez_compressed(
                     self.cache_path,
-                    ids=np.array(self.known_ids),
-                    names=np.array(self.known_names),
-                    embeddings=np.array(self.known_embeddings),
+                    ids=np.array(new_ids),
+                    names=np.array(new_names),
+                    embeddings=np.array(new_embeddings),
                     files=np.array(loaded_files)
                 )
-                print(f"[FACE ENGINE] Đã lưu cache {len(self.known_ids)} đặc trưng vào {self.cache_path}")
+                print(f"[FACE ENGINE] Đã lưu cache {len(new_ids)} đặc trưng vào {self.cache_path}")
             except Exception as e:
                 print(f"[FACE ENGINE] Lỗi ghi cache: {e}")
 
@@ -352,8 +359,9 @@ class FaceEngine:
         if frame is None or frame.size == 0:
             return []
         h, w = frame.shape[:2]
-        self._update_detector_size(w, h)
-        _, faces = self.detector.detect(frame)
+        with self._lock:
+            self._update_detector_size(w, h)
+            _, faces = self.detector.detect(frame)
         if faces is None or len(faces) == 0:
             return []
 
@@ -373,13 +381,17 @@ class FaceEngine:
         if frame is None or frame.size == 0:
             return []
         h, w = frame.shape[:2]
-        self._update_detector_size(w, h)
-        _, faces = self.detector.detect(frame)
+        with self._lock:
+            self._update_detector_size(w, h)
+            _, faces = self.detector.detect(frame)
+            known_ids_snap = list(self.known_ids)
+            known_names_snap = list(self.known_names)
+            known_embs_snap = list(self.known_embeddings)
         if faces is None or len(faces) == 0:
             return []
 
         results = []
-        embeddings_matrix = np.array(self.known_embeddings) if self.known_embeddings else None
+        embeddings_matrix = np.array(known_embs_snap) if known_embs_snap else None
 
         for face in faces:
             x, y, fw, fh = int(face[0]), int(face[1]), int(face[2]), int(face[3])
@@ -392,8 +404,9 @@ class FaceEngine:
             right = min(w, x + fw)
             loc = (top, right, bottom, left)
 
-            aligned = self.recognizer.alignCrop(frame, face)
-            feat = self.recognizer.feature(aligned)
+            with self._lock:
+                aligned = self.recognizer.alignCrop(frame, face)
+                feat = self.recognizer.feature(aligned)
             norm = np.linalg.norm(feat)
             if norm > 1e-6:
                 feat = feat / norm
@@ -409,24 +422,23 @@ class FaceEngine:
                 sorted_indices = np.argsort(sims)[::-1]
                 top1_idx = sorted_indices[0]
                 top1_sim = float(sims[top1_idx])
-                top1_id = self.known_ids[top1_idx]
+                top1_id = known_ids_snap[top1_idx]
 
                 # Tìm độ tương đồng cao nhất của một NGƯỜI KHÁC (khác student_id)
                 top2_sim = 0.0
                 has_other_identity = False
                 for idx in sorted_indices[1:]:
-                    if self.known_ids[idx] != top1_id:
+                    if known_ids_snap[idx] != top1_id:
                         top2_sim = float(sims[idx])
                         has_other_identity = True
                         break
 
                 # Đạt ngưỡng cosine_threshold; chỉ áp dụng margin_threshold khi độ tin cậy ở vùng biên (< 0.55)
-                # (tránh trường hợp cùng 1 người được đăng ký nhiều ID khiến top1 - top2 < 0.08 bị báo Người lạ dù sim = 1.0)
                 strong_match = top1_sim >= max(self.cosine_threshold + 0.12, 0.54)
                 margin_ok = not has_other_identity or (top1_sim - top2_sim >= self.margin_threshold)
                 if top1_sim >= self.cosine_threshold and (strong_match or margin_ok):
                     best_id = top1_id
-                    best_name = self.known_names[top1_idx]
+                    best_name = known_names_snap[top1_idx]
                     best_sim = top1_sim
                     status = "ok"
                 else:

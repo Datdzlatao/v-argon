@@ -226,7 +226,12 @@ export default function FeedExtendedModules({
   useEffect(() => {
     (async () => {
       try {
-        const { data } = await supabase.from('crops').select('id,name,pen_id,quantity,status').order('id', { ascending: false });
+        // Chỉ lấy cây trồng thuộc các khu vực của tài khoản hiện tại
+        if (!userId) return;
+        const { data: myPens } = await supabase.from('pens').select('id').eq('user_id', userId);
+        const penIds = (myPens || []).map((p: any) => p.id);
+        if (penIds.length === 0) return;
+        const { data } = await supabase.from('crops').select('id,name,pen_id,quantity,status').in('pen_id', penIds).order('id', { ascending: false });
         if (data && data.length > 0) {
           setCropsList(data);
           setSelectedQrCropId(String(data[0].id));
@@ -245,7 +250,7 @@ export default function FeedExtendedModules({
         }
       } catch {}
     })();
-  }, []);
+  }, [userId]);
 
   const storageKey = `smartfarm_ext_${userId || 'demo'}`;
 

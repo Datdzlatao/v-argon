@@ -91,9 +91,11 @@ class ChatHistoryRepository:
                 logger.warning(f"Supabase chat insert error: {e}. Saving to local SQLite.")
 
         # Fallback to local SQLite
+        conn = None
         try:
-            conn = sqlite3.connect(str(_LOCAL_DB_PATH))
+            conn = sqlite3.connect(str(_LOCAL_DB_PATH), timeout=5.0)
             cursor = conn.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL;")
             cursor.execute(
                 """
                 INSERT INTO chat_messages (user_id, pen_id, sender, content, tool_calls, created_at)
@@ -110,12 +112,14 @@ class ChatHistoryRepository:
             )
             item["id"] = cursor.lastrowid
             conn.commit()
-            conn.close()
             return item
         except Exception as e:
             logger.error(f"Local SQLite insert error: {e}")
             item["id"] = int(datetime.now().timestamp() * 1000)
             return item
+        finally:
+            if conn is not None:
+                conn.close()
 
     def get_history(
         self,
@@ -144,15 +148,18 @@ class ChatHistoryRepository:
                 if clean_pen:
                     query = query.eq("pen_id", clean_pen)
 
-                res = query.order("created_at", desc=False).limit(limit).execute()
-                if res.data is not None:
-                    return res.data
+                # Fetch the MOST RECENT `limit` messages (`desc=True`) and reverse into chronological order
+                res = query.order("created_at", desc=True).limit(limit).execute()
+                if res.data:
+                    return list(reversed(res.data))
+                # If res.data is empty `[]`, fall through to local SQLite in case RLS redirected writes to SQLite
             except Exception as e:
                 logger.warning(f"Supabase chat query error: {e}. Querying local SQLite.")
 
-        # Local SQLite fallback
+        # Local SQLite fallback (also rescues split-brain writes when Supabase RLS returned `[]`)
+        conn = None
         try:
-            conn = sqlite3.connect(str(_LOCAL_DB_PATH))
+            conn = sqlite3.connect(str(_LOCAL_DB_PATH), timeout=5.0)
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             if clean_pen:
@@ -160,7 +167,7 @@ class ChatHistoryRepository:
                     """
                     SELECT * FROM chat_messages
                     WHERE user_id = ? AND pen_id = ?
-                    ORDER BY id ASC LIMIT ?
+                    ORDER BY id DESC LIMIT ?
                     """,
                     (clean_user, clean_pen, limit),
                 )
@@ -169,11 +176,11 @@ class ChatHistoryRepository:
                     """
                     SELECT * FROM chat_messages
                     WHERE user_id = ?
-                    ORDER BY id ASC LIMIT ?
+                    ORDER BY id DESC LIMIT ?
                     """,
                     (clean_user, limit),
                 )
-            rows = cursor.fetchall()
+            rows = list(reversed(cursor.fetchall()))
             results = []
             for r in rows:
                 item = dict(r)
@@ -183,8 +190,10 @@ class ChatHistoryRepository:
                     except Exception:
                         item["tool_calls"] = []
                 results.append(item)
-            conn.close()
             return results
         except Exception as e:
             logger.error(f"Local SQLite query error: {e}")
             return []
+        finally:
+            if conn is not None:
+                conn.close()

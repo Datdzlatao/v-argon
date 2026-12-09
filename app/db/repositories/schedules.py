@@ -130,7 +130,17 @@ class SchedulesRepository:
             if status: updates["status"] = status
             if target_date: updates["target_date"] = target_date
             if note: updates["note"] = note
-            self.client.table(self._table).update(updates).ilike("task_name", f"%{clean_name}%").execute()
+            # Escape LIKE wildcards and update only ONE matching row (not every schedule)
+            safe_name = clean_name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            found = (
+                self.client.table(self._table)
+                .select("id")
+                .ilike("task_name", f"%{safe_name}%")
+                .limit(1)
+                .execute()
+            )
+            if found.data and updates:
+                self.client.table(self._table).update(updates).eq("id", found.data[0]["id"]).execute()
         except Exception:
             pass
 

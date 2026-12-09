@@ -11,6 +11,7 @@ Nâng cấp:
 import os
 import json
 import base64
+import threading
 import numpy as np
 import cv2
 from datetime import datetime
@@ -47,6 +48,7 @@ class UniformChecker:
 
         self.interpreter = None
         self.labels = []
+        self._tflite_lock = threading.Lock()
         self._load_tflite_model()
 
     def _load_tflite_model(self):
@@ -258,10 +260,10 @@ class UniformChecker:
                 is_correct = False
                 status = "FAIL_NO_MASK"
                 message = "❌ VI PHẠM: Chưa đeo khẩu trang bảo hộ (Yêu cầu bắt buộc đeo khẩu trang che kín mũi miệng theo chuẩn image.png)!"
-            elif res.shirt_color not in ("blue", "cyan", "white"):
+            elif res.shirt_color not in ("blue", "white"):
                 is_correct = False
                 status = "FAIL_SHIRT"
-                message = f"❌ VI PHẠM ÁO: Áo màu {res.shirt_color} không đúng (Yêu cầu áo xanh dương bảo hộ giống image.png)!"
+                message = f"❌ VI PHẠM ÁO: Áo màu {res.shirt_color} không đúng (Yêu cầu áo bảo hộ xanh dương hoặc trắng)!"
             elif res.pants_color != "dark":
                 is_correct = False
                 status = "FAIL_PANTS"
@@ -278,9 +280,10 @@ class UniformChecker:
             crop = frame[max(0, by):min(frame.shape[0], by + bh), max(0, bx):min(frame.shape[1], bx + bw)]
             resized = cv2.resize(crop, (224, 224))
             input_data = np.expand_dims(resized.astype(np.float32) / 255.0, axis=0)
-            self.interpreter.set_tensor(self.input_details[0]["index"], input_data)
-            self.interpreter.invoke()
-            preds = self.interpreter.get_tensor(self.output_details[0]["index"])[0]
+            with self._tflite_lock:
+                self.interpreter.set_tensor(self.input_details[0]["index"], input_data)
+                self.interpreter.invoke()
+                preds = self.interpreter.get_tensor(self.output_details[0]["index"])[0].copy()
             top_idx = int(np.argmax(preds))
             conf = float(preds[top_idx])
             label = self.labels[top_idx] if top_idx < len(self.labels) else "other"

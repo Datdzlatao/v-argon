@@ -25,6 +25,8 @@ class FarmWebSocketManager {
     private val gson = Gson()
     private var isConnected = false
     private var shouldReconnect = true
+    private var reconnectJob: Job? = null
+    private var reconnectAttempts = 0
     private val coroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     private val _events = MutableSharedFlow<WebSocketPacket>(extraBufferCapacity = 64)
@@ -35,6 +37,8 @@ class FarmWebSocketManager {
 
     fun connect() {
         shouldReconnect = true
+        // Huỷ socket cũ (nếu có) để không sinh nhiều kết nối song song
+        webSocket?.cancel()
         val request = Request.Builder()
             .url(ApiConfig.wsUrl)
             .build()
@@ -43,6 +47,7 @@ class FarmWebSocketManager {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 Log.d("FarmWebSocket", "Connected to Smart Farm WebSocket")
                 isConnected = true
+                reconnectAttempts = 0
                 _connectionStatus.tryEmit(true)
             }
 
@@ -80,8 +85,11 @@ class FarmWebSocketManager {
 
     private fun attemptReconnect() {
         if (!shouldReconnect) return
-        coroutineScope.launch {
-            delay(3000)
+        reconnectJob?.cancel()
+        reconnectJob = coroutineScope.launch {
+            val backoffMs = minOf(30_000L, 3_000L * (1L shl minOf(reconnectAttempts, 4)))
+            reconnectAttempts++
+            delay(backoffMs)
             if (!isConnected && shouldReconnect) {
                 Log.d("FarmWebSocket", "Reconnecting WebSocket...")
                 connect()
@@ -91,6 +99,8 @@ class FarmWebSocketManager {
 
     fun disconnect() {
         shouldReconnect = false
+        reconnectJob?.cancel()
+        reconnectJob = null
         webSocket?.close(1000, "Normal closure")
         webSocket = null
         isConnected = false

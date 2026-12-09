@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     # MCP Server settings
     MCP_SERVER_NAME: str = "SmartManagerMCP"
     MCP_TRANSPORT: str = "stdio"
-    MCP_PORT: int = 8001
+    MCP_PORT: int = 8003
 
     # Pinecone & RAG Knowledge Base settings
     PINECONE_API_KEY: str = ""

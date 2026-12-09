@@ -151,11 +151,18 @@ fun QrScannerDialog(
                             .clip(RoundedCornerShape(16.dp))
                             .background(Color.Black)
                     ) {
+                        val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+                        DisposableEffect(Unit) {
+                            onDispose {
+                                runCatching { ProcessCameraProvider.getInstance(context).get().unbindAll() }
+                                analysisExecutor.shutdown()
+                            }
+                        }
                         AndroidView(
                             factory = { ctx ->
                                 val previewView = PreviewView(ctx)
                                 val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-                                val executor = Executors.newSingleThreadExecutor()
+                                val executor = analysisExecutor
                                 val reader = MultiFormatReader()
 
                                 cameraProviderFuture.addListener({

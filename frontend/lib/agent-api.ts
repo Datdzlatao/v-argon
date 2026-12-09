@@ -297,6 +297,9 @@ export async function executeNewsfeedQuickApi(
   endpoint: string,
   body: Record<string, any>
 ): Promise<any> {
+  if (!endpoint.startsWith('/api/') || endpoint.includes('..')) {
+    throw new Error('Endpoint thao tác nhanh không hợp lệ.');
+  }
   const res = await fetch(`${BACKEND_URL}${endpoint}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -429,12 +432,14 @@ export function connectAgentWebSocket(
   let ws: WebSocket | null = null;
   let shouldReconnect = true;
   let reconnectTimeout: NodeJS.Timeout;
+  let reconnectAttempts = 0;
 
   const connect = () => {
     try {
       ws = new WebSocket(WS_URL);
 
       ws.onopen = () => {
+        reconnectAttempts = 0;
         onStatusChange('connected');
       };
 
@@ -452,7 +457,10 @@ export function connectAgentWebSocket(
       ws.onclose = () => {
         onStatusChange('disconnected');
         if (shouldReconnect) {
-          reconnectTimeout = setTimeout(connect, 3000);
+          // Backoff lũy thừa 3s -> tối đa 30s
+          const delay = Math.min(30000, 3000 * 2 ** Math.min(reconnectAttempts, 4));
+          reconnectAttempts += 1;
+          reconnectTimeout = setTimeout(connect, delay);
         }
       };
 

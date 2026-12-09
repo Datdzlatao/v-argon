@@ -6,6 +6,7 @@ Hybrid MiniFASNet ONNX + Heuristic Fallback
 import os
 import cv2
 import time
+import threading
 import urllib.request
 import numpy as np
 from collections import deque
@@ -83,6 +84,7 @@ class AntiSpoofingDetector:
                 self.backend_mode = "HEURISTIC_FALLBACK"
 
         self.track_histories: Dict[Any, deque] = {}
+        self._lock = threading.Lock()
 
     def _crop_face_box(self, frame: np.ndarray, loc: Tuple[int, int, int, int], scale: float = 2.7) -> Optional[np.ndarray]:
         top, right, bottom, left = loc
@@ -118,10 +120,11 @@ class AntiSpoofingDetector:
             swapRB=True,
             crop=False
         )
-        self.net.setInput(blob)
-        preds = self.net.forward()
+        with self._lock:
+            self.net.setInput(blob)
+            preds = self.net.forward()
         if preds is None or len(preds) == 0:
-            return True, "REAL", 1.0
+            return False, "UNKNOWN", 0.0
 
         logits = preds[0]
         exp_vals = np.exp(logits - np.max(logits))
@@ -175,7 +178,7 @@ class AntiSpoofingDetector:
     def check_liveness(self, frame: np.ndarray, loc: Tuple[int, int, int, int], track_id: Optional[Any] = None) -> Dict[str, Any]:
         crop = self._crop_face_box(frame, loc)
         if crop is None:
-            return {"is_real": True, "status": "UNKNOWN", "confidence": 0.0, "message": "Không thể cắt vùng mặt"}
+            return {"is_real": False, "status": "INVALID_CROP", "confidence": 0.0, "message": "Không thể cắt vùng mặt rõ nét"}
 
         if self.net is not None:
             try:
@@ -186,15 +189,20 @@ class AntiSpoofingDetector:
             is_real, spoof_type, conf = self._infer_heuristic(crop)
 
         if track_id is not None:
-            if track_id not in self.track_histories:
-                self.track_histories[track_id] = deque(maxlen=self.history_len)
-            hist = self.track_histories[track_id]
-            hist.append((is_real, spoof_type, conf))
+            with self._lock:
+                if len(self.track_histories) > 256 and track_id not in self.track_histories:
+                    self.track_histories.pop(next(iter(self.track_histories)), None)
+                if track_id not in self.track_histories:
+                    self.track_histories[track_id] = deque(maxlen=self.history_len)
+                hist = self.track_histories[track_id]
+                hist.append((is_real, spoof_type, conf))
+                hist_snapshot = list(hist)
 
-            if len(hist) >= self.min_history_frames:
-                spoof_count = sum(1 for item in hist if not item[0])
-                if spoof_count / float(len(hist)) >= self.spoof_vote_ratio:
-                    types = [item[1] for item in hist if not item[0]]
+            if len(hist_snapshot) >= self.min_history_frames:
+                real_count = sum(1 for item in hist_snapshot if item[0])
+                # Yêu cầu tối thiểu 75% số khung hình liên tiếp phải là khuôn mặt thật (fail-closed)
+                if real_count / float(len(hist_snapshot)) < self.spoof_vote_ratio:
+                    types = [item[1] for item in hist_snapshot if not item[0]]
                     final_type = max(set(types), key=types.count) if types else "SPOOF"
                     return {
                         "is_real": False,
@@ -202,8 +210,7 @@ class AntiSpoofingDetector:
                         "confidence": conf,
                         "message": f"Phát hiện gian lận: {final_type}"
                     }
-                else:
-                    return {"is_real": True, "status": "REAL", "confidence": conf, "message": "Khuôn mặt thật hợp lệ"}
+                return {"is_real": True, "status": "REAL", "confidence": conf, "message": "Khuôn mặt thật hợp lệ"}
 
         return {
             "is_real": is_real,

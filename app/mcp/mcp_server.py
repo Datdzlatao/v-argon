@@ -43,15 +43,11 @@ staff_repo = StaffRepository()
 
 
 def _notify_websocket_safe(event: str, data: dict):
-    """Safely broadcast WebSocket event across sync or async execution contexts."""
+    """Safely broadcast WebSocket event across sync worker threads or async execution contexts."""
     try:
-        loop = asyncio.get_running_loop()
-        loop.create_task(ws_manager.broadcast(event=event, data=data))
-    except RuntimeError:
-        try:
-            asyncio.run(ws_manager.broadcast(event=event, data=data))
-        except Exception as e:
-            logger.warning(f"Could not broadcast via WebSocket: {e}")
+        ws_manager.broadcast_threadsafe(event=event, data=data)
+    except Exception as e:
+        logger.warning(f"Could not broadcast via WebSocket: {e}")
 
 
 # ====================================================================
@@ -481,6 +477,7 @@ def control_device(
         device_id: Mã định danh thiết bị nếu biết chính xác
     """
     action_clean = action.strip().lower()
+    is_toggle = action_clean in ["toggle", "dao", "đảo"]
     is_active = True if action_clean in ["turn_on", "on", "bat", "bật", "mo", "mở"] else False
     uid = get_active_user_id()
     target_pen = pen_id.strip() if pen_id else (resolve_user_default_pen(uid) or "123")
@@ -494,8 +491,10 @@ def control_device(
             pen_id=pen_or_err,
             device_name=device_name if device_name else None,
             is_active=is_active,
+            toggle=is_toggle,
         )
-        status_text = "ĐÃ BẬT 🟢" if is_active else "ĐÃ TẮT 🔴"
+        final_active = bool(updated.get("is_active", is_active))
+        status_text = "ĐÃ BẬT 🟢" if final_active else "ĐÃ TẮT 🔴"
         _notify_websocket_safe("device_update", updated)
         return f"✅ {status_text} thiết bị '{updated.get('name')}' (ID: {updated.get('id')}) tại chuồng {pen_or_err}."
     except Exception as e:

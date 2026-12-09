@@ -21,7 +21,7 @@ const char* WIFI_SSID     = "YOUR_WIFI_SSID";
 const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 
 // Địa chỉ IP của máy chủ FastAPI (Ví dụ: 192.168.1.100 hoặc domain)
-const char* BACKEND_BASE_URL = "http://192.168.1.100:8000";
+const char* BACKEND_BASE_URL = "http://192.168.1.100:8002";
 
 // Định danh khu vực của Node này
 const char* TARGET_ID = "GARDEN_01";
@@ -142,7 +142,7 @@ void executeAndValidateAction(const char* actionType, int durationSec, const cha
     Serial.printf("BẮT ĐẦU THỰC THI & KIỂM CHỨNG: %s (Thời lượng: %ds)\n", actionType, durationSec);
     Serial.println("==================================================");
 
-    char note[256];
+    char note[256] = {0};
     bool isValidated = false;
 
     if (strcmp(actionType, "WATERING") == 0) {
@@ -198,7 +198,10 @@ void executeAndValidateAction(const char* actionType, int durationSec, const cha
         float delta = distAfter - distBefore;
         Serial.printf("-> [BƯỚC 5] Khoảng cách phễu cám SAU khi xả: %.2f cm (Delta: %+.2f cm)\n", distAfter, delta);
 
-        if (delta >= DISTANCE_THRESHOLD_DELTA_CM) {
+        if (distBefore < 0 || distAfter < 0) {
+            isValidated = false;
+            snprintf(note, sizeof(note), "LOI CAM BIEN: HC-SR04 khong phan hoi (Truoc: %.1fcm, Sau: %.1fcm).", distBefore, distAfter);
+        } else if (delta >= DISTANCE_THRESHOLD_DELTA_CM) {
             isValidated = true;
             snprintf(note, sizeof(note), "Cám đã xả thành công. Mức phễu vơi từ %.1fcm xuống %.1fcm (Delta: +%.1fcm).",
                      distBefore, distAfter, delta);
@@ -207,6 +210,11 @@ void executeAndValidateAction(const char* actionType, int durationSec, const cha
             snprintf(note, sizeof(note), "CẢNH BÁO KẸT CÁM: Khoảng cách phễu không đổi (Trước: %.1fcm, Sau: %.1fcm). Có thể bị vón cục kẹt van.",
                      distBefore, distAfter);
         }
+    }
+
+    if (note[0] == '\0') {
+        snprintf(note, sizeof(note), "Khong co kiem chung cam bien cho hanh dong %s.", actionType);
+        isValidated = false;
     }
 
     // Gửi log kết quả với trạng thái SUCCESS hoặc FAILED

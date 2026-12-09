@@ -53,52 +53,59 @@ class DevicesRepository:
         pen_id: Optional[str] = None,
         device_name: Optional[str] = None,
         is_active: bool = True,
+        toggle: bool = False,
     ) -> dict[str, Any]:
         """
-        Turn a device ON (True) or OFF (False).
-        Matches by device_id, or by pen_id + device_name.
+        Turn a device ON (True), OFF (False), or toggle its current state.
+        Matches by device_id, or strictly by pen_id + device_name when pen_id is provided
+        (never hijacking devices belonging to a different pen).
         """
         target = None
         all_devs = self.list_all()
+        clean_pen = str(pen_id).strip().lower() if pen_id and str(pen_id).strip() else None
+        clean_name = device_name.lower().strip() if device_name and device_name.strip() else None
 
-        # 1. Match by device_id
+        # 1. Match by device_id (verifying pen_id if also supplied)
         if device_id:
+            clean_dev_id = str(device_id).strip().lower()
             for d in all_devs:
-                if str(d.get("id")).strip().lower() == str(device_id).strip().lower():
+                if str(d.get("id")).strip().lower() == clean_dev_id:
+                    if clean_pen and str(d.get("pen_id", "")).strip().lower() != clean_pen:
+                        raise ValueError(
+                            f"Thiết bị '{device_id}' không thuộc khu vực '{pen_id}'."
+                        )
                     target = d
                     break
 
-        # 2. Match by pen_id + device_name
-        if not target and pen_id and device_name:
+        # 2. Match by pen_id + device_name (strictly within the specified pen)
+        if not target and clean_pen and clean_name:
             for d in all_devs:
-                if str(d.get("pen_id")).strip().lower() == str(pen_id).strip().lower():
-                    if device_name.lower().strip() in str(d.get("name", "")).lower().strip():
+                if str(d.get("pen_id", "")).strip().lower() == clean_pen:
+                    dev_title = str(d.get("name", "")).lower().strip()
+                    if clean_name in dev_title or dev_title in clean_name:
                         target = d
                         break
 
-        # 3. Match by device_name alone
-        if not target and device_name:
+        # 3. Match by device_name alone ONLY when pen_id was NOT specified
+        if not target and not clean_pen and clean_name:
             for d in all_devs:
-                if device_name.lower().strip() in str(d.get("name", "")).lower().strip():
+                dev_title = str(d.get("name", "")).lower().strip()
+                if clean_name in dev_title or dev_title in clean_name:
                     target = d
                     break
 
         if not target:
-            target = {
-                "id": device_id or f"DEV_AUTO_{len(all_devs)+1}",
-                "pen_id": pen_id or "123",
-                "name": device_name or "Thiết Bị Điều Khiển",
-                "is_active": is_active,
-                "pin_number": 1,
-            }
-            _DEVICES_FALLBACK.append(target)
+            scope_msg = f" tại khu vực '{pen_id}'" if pen_id else ""
+            label = device_name or device_id or "thiết bị yêu cầu"
+            raise ValueError(f"Không tìm thấy thiết bị '{label}'{scope_msg}.")
 
-        target["is_active"] = is_active
+        final_state = (not bool(target.get("is_active", False))) if toggle else bool(is_active)
+        target["is_active"] = final_state
         target["updated_at"] = datetime.now(timezone.utc).isoformat()
 
         try:
             target_id = target.get("id")
-            self.client.table(self._table).update({"is_active": is_active}).eq("id", target_id).execute()
+            self.client.table(self._table).update({"is_active": final_state}).eq("id", target_id).execute()
         except Exception as e:
             logger.warning(f"Could not update device on Supabase: {e}. Updated in local state.")
 

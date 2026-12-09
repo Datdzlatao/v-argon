@@ -29,7 +29,12 @@ MAX_HUMIDITY = 90.0              # Quá ẩm ướt
 MAX_SMELL_LEVEL = 10.0           # Ngưỡng nồng độ mùi hôi / khí chuồng nguy hiểm
 
 
-async def _evaluate_anomaly_with_gemini(log_curr: dict, log_prev: dict, reasons: list[str]) -> str:
+async def _evaluate_anomaly_with_gemini(
+    log_curr: dict,
+    log_prev: dict,
+    reasons: list[str],
+    auto_actions: Optional[list[tuple[str, str]]] = None,
+) -> str:
     """Send sensor anomaly data to Gemini to produce an expert evaluation and recommendation."""
     settings = get_settings()
     summary_reason = "; ".join(reasons)
@@ -45,7 +50,8 @@ async def _evaluate_anomaly_with_gemini(log_curr: dict, log_prev: dict, reasons:
                 f"- Liền trước: Nhiệt độ {log_prev.get('temperature')}°C, Độ ẩm {log_prev.get('humidity')}%, Nồng độ mùi: {log_prev.get('smell_level')}\n"
                 "Hãy đưa ra 1 thông báo cảnh báo súc tích (1-2 câu) và hành động khẩn cấp cần thực hiện."
             )
-            response = client.models.generate_content(
+            response = await asyncio.to_thread(
+                client.models.generate_content,
                 model=settings.GEMINI_MODEL,
                 contents=prompt,
             )
@@ -54,11 +60,17 @@ async def _evaluate_anomaly_with_gemini(log_curr: dict, log_prev: dict, reasons:
         except Exception as e:
             logger.warning(f"Gemini evaluation failed in watcher: {e}")
 
-    # Fallback message
+    # Dynamic fallback message reflecting the actual triggered devices
+    triggered_names = list(dict.fromkeys(dev_name for _, dev_name in (auto_actions or [])))
+    if triggered_names:
+        action_suffix = f"Hệ thống đã tự động yêu cầu kích hoạt: {', '.join(triggered_names)}!"
+    else:
+        action_suffix = "Vui lòng kiểm tra trực tiếp điều kiện môi trường khu vực này!"
+
     return (
         f"CẢNH BÁO CHUỒNG {pen_id}: {summary_reason}. "
         f"Hiện tại: {log_curr.get('temperature')}°C, {log_curr.get('humidity')}%, Mùi: {log_curr.get('smell_level')}. "
-        "Hệ thống đã tự động kích hoạt quạt thông gió làm mát!"
+        f"{action_suffix}"
     )
 
 
@@ -66,12 +78,14 @@ async def _run_proactive_farm_sweep():
     """
     Proactive multi-domain observation:
     Checks low-stock inventory, sick animals, and urgent crops every few cycles,
-    emitting deduplicated alerts so the agent doesn't wait until 07:00 AM.
+    emitting deduplicated alerts and clearing recovered keys so restocked items can alert again.
     """
     try:
         low_stocks = InventoryRepository().get_low_stock()
+        active_low_keys = set()
         for item in low_stocks:
             key = f"low_stock:{item.get('name')}"
+            active_low_keys.add(key)
             if key not in _seen_proactive_keys:
                 _seen_proactive_keys.add(key)
                 create_system_alert(
@@ -82,13 +96,17 @@ async def _run_proactive_farm_sweep():
                     ),
                     pen_id="123",
                 )
+        for stale_key in [k for k in _seen_proactive_keys if k.startswith("low_stock:") and k not in active_low_keys]:
+            _seen_proactive_keys.discard(stale_key)
     except Exception as e:
         logger.debug(f"Proactive inventory sweep skipped: {e}")
 
     try:
         sick_animals = AnimalsRepository().get_sick_or_attention_animals()
+        active_sick_keys = set()
         for animal in sick_animals:
             key = f"sick_animal:{animal.get('id')}:{animal.get('status')}"
+            active_sick_keys.add(key)
             if key not in _seen_proactive_keys:
                 _seen_proactive_keys.add(key)
                 create_system_alert(
@@ -99,13 +117,17 @@ async def _run_proactive_farm_sweep():
                     ),
                     pen_id=str(animal.get("pen_id") or "123"),
                 )
+        for stale_key in [k for k in _seen_proactive_keys if k.startswith("sick_animal:") and k not in active_sick_keys]:
+            _seen_proactive_keys.discard(stale_key)
     except Exception as e:
         logger.debug(f"Proactive animal sweep skipped: {e}")
 
     try:
         urgent_crops = CropsRepository().get_upcoming_harvests(within_days=3)
+        active_harvest_keys = set()
         for crop in urgent_crops:
             key = f"harvest:{crop.get('id')}"
+            active_harvest_keys.add(key)
             if key not in _seen_proactive_keys:
                 _seen_proactive_keys.add(key)
                 create_system_alert(
@@ -116,6 +138,8 @@ async def _run_proactive_farm_sweep():
                     ),
                     pen_id=str(crop.get("pen_id") or "Vườn01"),
                 )
+        for stale_key in [k for k in _seen_proactive_keys if k.startswith("harvest:") and k not in active_harvest_keys]:
+            _seen_proactive_keys.discard(stale_key)
     except Exception as e:
         logger.debug(f"Proactive crop sweep skipped: {e}")
 
@@ -145,6 +169,10 @@ async def env_watcher_loop(interval_seconds: int = 15):
 
                 curr = logs[0]
                 curr_id = curr.get("id")
+                if pen_id not in _last_processed_log_by_pen:
+                    # Seed baseline log ID on startup without re-alerting on historical DB rows
+                    _last_processed_log_by_pen[pen_id] = curr_id
+                    continue
                 if curr_id == _last_processed_log_by_pen.get(pen_id):
                     continue
                 _last_processed_log_by_pen[pen_id] = curr_id
@@ -182,7 +210,7 @@ async def env_watcher_loop(interval_seconds: int = 15):
 
                 if reasons:
                     logger.warning("Bất thường môi trường phát hiện tại %s: %s", pen_id, reasons)
-                    eval_msg = await _evaluate_anomaly_with_gemini(curr, prev, reasons)
+                    eval_msg = await _evaluate_anomaly_with_gemini(curr, prev, reasons, auto_actions=auto_actions)
 
                     for action, dev_name in dict.fromkeys(auto_actions):
                         try:
@@ -221,7 +249,7 @@ def start_env_watcher(interval_seconds: int = 15):
     global _watcher_task, _is_running
     if not _is_running:
         _is_running = True
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         _watcher_task = loop.create_task(env_watcher_loop(interval_seconds))
         logger.info("Env Watcher background service initiated.")
 

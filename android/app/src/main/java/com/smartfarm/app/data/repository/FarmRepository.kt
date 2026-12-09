@@ -54,7 +54,8 @@ class FarmRepository(
 
     init {
         val logging = HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BODY
+            // Chỉ log ở bản debug, không log body (ảnh FaceID Base64, token, SSE stream)
+            level = if (com.smartfarm.app.BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC else HttpLoggingInterceptor.Level.NONE
         }
         val okHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -1042,23 +1043,26 @@ class FarmRepository(
         return supabase.delete("crop_care_logs", "id", logId)
     }
 
-    suspend fun getOperationLogs(limit: Int = 40): List<OperationLog> {
+    suspend fun getOperationLogs(limit: Int = 40, userId: String? = null): List<OperationLog> {
+        val params = mutableMapOf("order" to "created_at.desc", "limit" to limit.toString())
+        if (!userId.isNullOrBlank()) params["user_id"] = "eq.$userId"
         return supabase.queryList(
             "inventory_logs",
-            mapOf("order" to "created_at.desc", "limit" to limit.toString()),
+            params,
             object : TypeToken<List<OperationLog>>() {}
         )
     }
 
-    suspend fun recordOperationLog(actionType: String, itemName: String, quantity: Double, unit: String?, penId: String?, note: String): Boolean {
-        return supabase.insert("inventory_logs", mapOf(
+    suspend fun recordOperationLog(actionType: String, itemName: String, quantity: Double, unit: String?, penId: String?, note: String, userId: String? = null): Boolean {
+        val body = mutableMapOf<String, Any?>(
             "action_type" to actionType,
             "item_name" to itemName,
-            "quantity" to quantity,
-            "unit" to (unit ?: ""),
+            "amount" to quantity,
             "pen_id" to (penId ?: ""),
             "note" to note
-        ))
+        )
+        if (!userId.isNullOrBlank()) body["user_id"] = userId
+        return supabase.insert("inventory_logs", body)
     }
 
     private fun compressFaceJpeg(rawBytes: ByteArray, maxDim: Int = 1280): ByteArray {

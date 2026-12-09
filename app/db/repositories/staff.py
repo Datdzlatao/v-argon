@@ -1,10 +1,11 @@
 import logging
 import re
 from typing import Any, Optional
-from datetime import datetime, timezone, date
+from datetime import datetime, timezone, date, timedelta
 from app.db.supabase_client import get_supabase_client
 
 logger = logging.getLogger("smart_manager.repo.staff")
+VN_TZ = timezone(timedelta(hours=7))
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
@@ -42,6 +43,10 @@ class StaffRepository:
             return []
 
         clean_pen = str(pen_id).strip() if pen_id else None
+        fallback_rows = [
+            s for s in _STAFF_FALLBACK
+            if s.get("user_id") == clean_uid and (not clean_pen or s.get("pen_id") == clean_pen)
+        ]
         if _is_valid_uuid(clean_uid):
             try:
                 query = self.client.table(self._staff_table).select("*").eq("user_id", clean_uid)
@@ -49,17 +54,21 @@ class StaffRepository:
                     query = query.eq("pen_id", clean_pen)
                 response = query.order("id").execute()
                 if response.data is not None:
+                    seen_ids = set()
+                    merged: list[dict[str, Any]] = []
                     for row in response.data:
                         if "daily_wage" not in row or row["daily_wage"] is None:
                             row["daily_wage"] = 300000
-                    return response.data
+                        seen_ids.add(str(row.get("id")))
+                        merged.append(row)
+                    for fb in fallback_rows:
+                        if str(fb.get("id")) not in seen_ids:
+                            merged.append(fb)
+                    return merged
             except Exception as e:
                 logger.warning(f"Error fetching staff from Supabase: {e}. Using user-scoped fallback.")
 
-        return [
-            s for s in _STAFF_FALLBACK
-            if s.get("user_id") == clean_uid and (not clean_pen or s.get("pen_id") == clean_pen)
-        ]
+        return fallback_rows
 
     def get_by_id(self, staff_id: str, user_id: Optional[str] = None) -> Optional[dict[str, Any]]:
         """Get staff member by staff_id, strictly scoped to user_id."""
@@ -196,6 +205,25 @@ class StaffRepository:
         _STAFF_FALLBACK.append(data)
         return data
 
+    def delete_staff(self, staff_id: str, user_id: Optional[str] = None) -> bool:
+        """Delete a staff record scoped to user_id (used for rollback when FaceID enrollment fails)."""
+        clean_uid = _clean_user_id(user_id)
+        clean_id = (staff_id or "").strip()
+        if not clean_uid or not clean_id:
+            return False
+        if _is_valid_uuid(clean_uid):
+            try:
+                self.client.table(self._staff_table).delete().eq("id", clean_id).eq("user_id", clean_uid).execute()
+            except Exception as e:
+                logger.warning(f"Could not rollback staff {clean_id} from Supabase: {e}")
+        global _STAFF_FALLBACK
+        before = len(_STAFF_FALLBACK)
+        _STAFF_FALLBACK = [
+            s for s in _STAFF_FALLBACK
+            if not (s.get("id") == clean_id and s.get("user_id") == clean_uid)
+        ]
+        return len(_STAFF_FALLBACK) < before or _is_valid_uuid(clean_uid)
+
     def log_attendance(
         self,
         staff_id: str,
@@ -273,33 +301,42 @@ class StaffRepository:
         if not clean_uid:
             return []
 
-        today_date = date.today().isoformat()
+        today_date = datetime.now(VN_TZ).date().isoformat()
+        start_bound = f"{today_date}T00:00:00+07:00"
+        end_bound = f"{today_date}T23:59:59.999999+07:00"
         clean_pen = str(pen_id).strip() if pen_id else None
+
+        fallback_today = []
+        for log in _ATTENDANCE_FALLBACK:
+            if log.get("user_id") != clean_uid:
+                continue
+            raw_ts = str(log.get("created_at", ""))
+            log_vn_date = raw_ts[:10]
+            try:
+                log_vn_date = datetime.fromisoformat(raw_ts.replace("Z", "+00:00")).astimezone(VN_TZ).date().isoformat()
+            except Exception:
+                pass
+            if log_vn_date == today_date and (not clean_pen or log.get("pen_id") == clean_pen):
+                fallback_today.append(log)
+
         if _is_valid_uuid(clean_uid):
             try:
                 query = (
                     self.client.table(self._attendance_table)
                     .select("*")
                     .eq("user_id", clean_uid)
-                    .gte("created_at", f"{today_date}T00:00:00")
+                    .gte("created_at", start_bound)
+                    .lte("created_at", end_bound)
                 )
                 if clean_pen:
                     query = query.eq("pen_id", clean_pen)
                 response = query.order("created_at", desc=True).execute()
                 if response.data is not None:
-                    return response.data
+                    return response.data if response.data else fallback_today
             except Exception as e:
                 logger.warning(f"Error fetching today's attendance: {e}")
 
-        today_logs = []
-        for log in _ATTENDANCE_FALLBACK:
-            if log.get("user_id") != clean_uid:
-                continue
-            log_time = str(log.get("created_at", ""))
-            if log_time.startswith(today_date):
-                if not clean_pen or log.get("pen_id") == clean_pen:
-                    today_logs.append(log)
-        return today_logs
+        return fallback_today
 
     def get_attendance_history(
         self,
@@ -313,6 +350,10 @@ class StaffRepository:
             return []
 
         clean_staff = staff_id.strip() if staff_id else None
+        fallback_history = [
+            l for l in _ATTENDANCE_FALLBACK
+            if l.get("user_id") == clean_uid and (not clean_staff or l.get("staff_id") == clean_staff)
+        ][:limit]
         if _is_valid_uuid(clean_uid):
             try:
                 query = self.client.table(self._attendance_table).select("*").eq("user_id", clean_uid)
@@ -320,15 +361,11 @@ class StaffRepository:
                     query = query.eq("staff_id", clean_staff)
                 response = query.order("created_at", desc=True).limit(limit).execute()
                 if response.data is not None:
-                    return response.data
+                    return response.data if response.data else fallback_history
             except Exception as e:
                 logger.warning(f"Error fetching attendance history: {e}")
 
-        history = [
-            l for l in _ATTENDANCE_FALLBACK
-            if l.get("user_id") == clean_uid and (not clean_staff or l.get("staff_id") == clean_staff)
-        ]
-        return history[:limit]
+        return fallback_history
 
     def get_attendance_by_date(
         self,
@@ -336,37 +373,46 @@ class StaffRepository:
         pen_id: Optional[str] = None,
         user_id: Optional[str] = None,
     ) -> list[dict[str, Any]]:
-        """Get all attendance logs for a specific YYYY-MM-DD date, strictly scoped to user_id."""
+        """Get all attendance logs for a specific YYYY-MM-DD date (Vietnam UTC+7), strictly scoped to user_id."""
         clean_uid = _clean_user_id(user_id)
         if not clean_uid:
             return []
 
         clean_pen = str(pen_id).strip() if pen_id else None
+        start_bound = f"{target_date}T00:00:00+07:00"
+        end_bound = f"{target_date}T23:59:59.999999+07:00"
+
+        fallback_logs = []
+        for log in _ATTENDANCE_FALLBACK:
+            if log.get("user_id") != clean_uid:
+                continue
+            raw_ts = str(log.get("created_at", ""))
+            log_vn_date = raw_ts[:10]
+            try:
+                log_vn_date = datetime.fromisoformat(raw_ts.replace("Z", "+00:00")).astimezone(VN_TZ).date().isoformat()
+            except Exception:
+                pass
+            if log_vn_date == target_date and (not clean_pen or log.get("pen_id") == clean_pen):
+                fallback_logs.append(log)
+
         if _is_valid_uuid(clean_uid):
             try:
                 query = (
                     self.client.table(self._attendance_table)
                     .select("*")
                     .eq("user_id", clean_uid)
-                    .gte("created_at", f"{target_date}T00:00:00")
-                    .lte("created_at", f"{target_date}T23:59:59+23:59")
+                    .gte("created_at", start_bound)
+                    .lte("created_at", end_bound)
                 )
                 if clean_pen:
                     query = query.eq("pen_id", clean_pen)
                 response = query.order("created_at", desc=False).execute()
                 if response.data is not None:
-                    return response.data
+                    return response.data if response.data else fallback_logs
             except Exception as e:
                 logger.warning(f"Error fetching attendance for {target_date}: {e}")
 
-        logs = []
-        for log in _ATTENDANCE_FALLBACK:
-            if log.get("user_id") != clean_uid:
-                continue
-            if str(log.get("created_at", "")).startswith(target_date):
-                if not clean_pen or log.get("pen_id") == clean_pen:
-                    logs.append(log)
-        return logs
+        return fallback_logs
 
     def update_staff_wage(
         self,

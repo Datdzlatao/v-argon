@@ -1,11 +1,41 @@
 import json
 import logging
+import os
+import threading
 import urllib.request
 import urllib.error
 from typing import Optional, Dict, Any
+import httpx
 from app.config import get_settings
 
 logger = logging.getLogger("smart_manager.face_service")
+
+_FALLBACK_LOCK = threading.Lock()
+_FALLBACK_FACE_ENGINE = None
+_FALLBACK_ANTI_SPOOF = None
+_FALLBACK_UNIFORM_CHECKER = None
+
+
+def _get_embedded_models():
+    """Lazy-load and cache local fallback vision models instead of reloading ONNX weights per request."""
+    global _FALLBACK_FACE_ENGINE, _FALLBACK_ANTI_SPOOF, _FALLBACK_UNIFORM_CHECKER
+    with _FALLBACK_LOCK:
+        if _FALLBACK_FACE_ENGINE is None:
+            import sys
+            engine_dir = os.path.join(
+                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                "standalone_ai_engine",
+            )
+            if engine_dir not in sys.path:
+                sys.path.insert(0, engine_dir)
+            from standalone_ai_engine.face_engine import FaceEngine
+            from standalone_ai_engine.anti_spoofing import AntiSpoofingDetector
+            from standalone_ai_engine.uniform_checker import UniformChecker
+
+            _FALLBACK_FACE_ENGINE = FaceEngine()
+            _FALLBACK_ANTI_SPOOF = AntiSpoofingDetector()
+            _FALLBACK_UNIFORM_CHECKER = UniformChecker()
+        return _FALLBACK_FACE_ENGINE, _FALLBACK_ANTI_SPOOF, _FALLBACK_UNIFORM_CHECKER
 
 
 class FaceVisionService:
@@ -27,31 +57,24 @@ class FaceVisionService:
             urls.append("http://127.0.0.1:8001")
         return urls
 
-    def _post_enroll_multipart(self, full_body: bytes, boundary: str, timeout: int = 30) -> Optional[dict]:
-        """Try enrolling against configured VISION_ENGINE_URL and local 127.0.0.1:8001."""
-        for base in self._candidate_urls():
-            url = f"{base}/api/v1/faces/enroll"
-            try:
-                req = urllib.request.Request(
-                    url,
-                    data=full_body,
-                    headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
-                    method="POST"
-                )
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    if resp.status == 200:
-                        return json.loads(resp.read().decode("utf-8"))
-            except urllib.error.HTTPError as he:
-                err_body = he.read().decode("utf-8", errors="replace")
+    def _post_enroll_httpx(self, data: Dict[str, str], files: Dict[str, Any], timeout: float = 30.0) -> Optional[dict]:
+        """Safely encode multipart form-data with httpx against configured VISION_ENGINE_URL and local 127.0.0.1:8001."""
+        with httpx.Client(timeout=timeout) as client:
+            for base in self._candidate_urls():
+                url = f"{base}/api/v1/faces/enroll"
                 try:
-                    err_json = json.loads(err_body)
-                    detail = err_json.get("detail") or err_json.get("message") or err_body
-                except Exception:
-                    detail = err_body
-                logger.warning(f"AI Vision enroll HTTP {he.code} at {url}: {detail}")
-                return {"status": "error", "code": he.code, "message": detail}
-            except Exception as e:
-                logger.warning(f"Error enrolling face at {url}: {e}")
+                    resp = client.post(url, data=data, files=files)
+                    if resp.status_code == 200:
+                        return resp.json()
+                    try:
+                        err_json = resp.json()
+                        detail = err_json.get("detail") or err_json.get("message") or resp.text
+                    except Exception:
+                        detail = resp.text
+                    logger.warning(f"AI Vision enroll HTTP {resp.status_code} at {url}: {detail}")
+                    return {"status": "error", "code": resp.status_code, "message": detail}
+                except Exception as e:
+                    logger.warning(f"Error enrolling face at {url}: {e}")
         return None
 
     def check_health(self) -> dict:
@@ -97,8 +120,6 @@ class FaceVisionService:
             import base64
             import cv2
             import numpy as np
-            from standalone_ai_engine.face_engine import FaceEngine
-            from standalone_ai_engine.anti_spoofing import AntiSpoofingDetector
 
             if "," in image_base64:
                 image_base64 = image_base64.split(",", 1)[1]
@@ -106,15 +127,14 @@ class FaceVisionService:
             arr = np.frombuffer(img_bytes, dtype=np.uint8)
             img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
             if img is not None:
-                engine = FaceEngine()
+                engine, anti_spoof, _ = _get_embedded_models()
                 results = engine.recognize(img)
-                anti_spoof = AntiSpoofingDetector()
                 for fr in results:
                     loc = fr.get("location")
                     if loc:
-                        fr["liveness"] = anti_spoof.check_liveness(img, loc)
+                        fr["liveness"] = anti_spoof.check_liveness(img, loc, track_id=None)
                     else:
-                        fr["liveness"] = {"is_real": True, "status": "SKIPPED", "confidence": 1.0}
+                        fr["liveness"] = {"is_real": False, "status": "NO_FACE_BOX", "confidence": 0.0}
                 return {
                     "mode": "embedded_fallback",
                     "faces_detected": len(results),
@@ -159,13 +179,6 @@ class FaceVisionService:
             import base64
             import cv2
             import numpy as np
-            import sys
-            import os
-            engine_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "standalone_ai_engine")
-            if engine_dir not in sys.path:
-                sys.path.insert(0, engine_dir)
-            from standalone_ai_engine.uniform_checker import UniformChecker
-            from standalone_ai_engine.face_engine import FaceEngine
 
             raw_b64 = image_base64
             if "," in raw_b64:
@@ -174,10 +187,15 @@ class FaceVisionService:
             arr = np.frombuffer(img_bytes, dtype=np.uint8)
             img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
             if img is not None:
-                fe = FaceEngine()
+                fe, anti_spoof, checker = _get_embedded_models()
                 faces = fe.recognize(img)
+                for fr in faces:
+                    loc = fr.get("location")
+                    if loc and anti_spoof is not None:
+                        fr["liveness"] = anti_spoof.check_liveness(img, loc, track_id=None)
+                    else:
+                        fr["liveness"] = {"is_real": False, "status": "NO_FACE_BOX", "confidence": 0.0}
                 floc = faces[0]["location"] if faces else None
-                checker = UniformChecker()
                 res = checker.check_uniform(img, face_location=floc, weekday_override=weekday)
                 annotated_b64 = None
                 if return_annotated:
@@ -208,23 +226,12 @@ class FaceVisionService:
         Enroll a new staff member face into the known faces database.
         Uses multipart form data to call /api/v1/faces/enroll.
         """
-        url = f"{self.base_url}/api/v1/faces/enroll"
-        boundary = "----WebKitFormBoundary7MA4YWxkTrZu0gW"
-        
-        body_parts = []
-        # student_id field
-        body_parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"student_id\"\r\n\r\n{staff_id}\r\n".encode("utf-8"))
-        # student_name field
-        body_parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"student_name\"\r\n\r\n{staff_name}\r\n".encode("utf-8"))
-        # file field
-        file_header = f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: image/jpeg\r\n\r\n".encode("utf-8")
-        body_parts.append(file_header)
-        body_parts.append(image_bytes)
-        body_parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
-
-        full_body = b"".join(body_parts)
-
-        remote_res = self._post_enroll_multipart(full_body, boundary, timeout=30)
+        safe_filename = os.path.basename(filename or "avatar.jpg").replace('"', "").replace("\r", "").replace("\n", "") or "avatar.jpg"
+        remote_res = self._post_enroll_httpx(
+            data={"student_id": str(staff_id), "student_name": str(staff_name)},
+            files={"file": (safe_filename, image_bytes, "image/jpeg")},
+            timeout=30.0,
+        )
         if remote_res is not None:
             return remote_res
 
@@ -261,31 +268,16 @@ class FaceVisionService:
         """
         Đăng ký FaceID 3 góc eKYC (Thẳng, Nghiêng Trái, Nghiêng Phải) gửi sang AI Vision Engine.
         """
-        url = f"{self.base_url}/api/v1/faces/enroll"
-        boundary = "----WebKitFormBoundary7MA4YWxkTrZu0gW"
-
-        body_parts = []
-        body_parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"student_id\"\r\n\r\n{staff_id}\r\n".encode("utf-8"))
-        body_parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"student_name\"\r\n\r\n{staff_name}\r\n".encode("utf-8"))
-
-        # file_thang
-        body_parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"file_thang\"; filename=\"{staff_id}_thang.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".encode("utf-8"))
-        body_parts.append(thang_bytes)
-        body_parts.append(f"\r\n".encode("utf-8"))
-
-        # file_nghieng_trai
-        body_parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"file_nghieng_trai\"; filename=\"{staff_id}_nghieng_trai.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".encode("utf-8"))
-        body_parts.append(trai_bytes)
-        body_parts.append(f"\r\n".encode("utf-8"))
-
-        # file_nghieng_phai
-        body_parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"file_nghieng_phai\"; filename=\"{staff_id}_nghieng_phai.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".encode("utf-8"))
-        body_parts.append(phai_bytes)
-        body_parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
-
-        full_body = b"".join(body_parts)
-
-        remote_res = self._post_enroll_multipart(full_body, boundary, timeout=30)
+        clean_sid = str(staff_id).replace('"', "").replace("\r", "").replace("\n", "")
+        remote_res = self._post_enroll_httpx(
+            data={"student_id": str(staff_id), "student_name": str(staff_name)},
+            files={
+                "file_thang": (f"{clean_sid}_thang.jpg", thang_bytes, "image/jpeg"),
+                "file_nghieng_trai": (f"{clean_sid}_nghieng_trai.jpg", trai_bytes, "image/jpeg"),
+                "file_nghieng_phai": (f"{clean_sid}_nghieng_phai.jpg", phai_bytes, "image/jpeg"),
+            },
+            timeout=30.0,
+        )
         if remote_res is not None:
             return remote_res
 

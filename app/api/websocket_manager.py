@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from datetime import datetime, timezone
@@ -15,6 +16,23 @@ class WebSocketConnectionManager:
 
     def __init__(self):
         self._active_connections: set[WebSocket] = set()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Bind the main FastAPI asyncio event loop for thread-safe broadcasts from worker threads."""
+        self._loop = loop
+
+    def broadcast_threadsafe(self, event: str, data: dict[str, Any]) -> None:
+        """Schedule a broadcast safely onto the main event loop when called from a synchronous worker thread."""
+        try:
+            running_loop = asyncio.get_running_loop()
+            running_loop.create_task(self.broadcast(event=event, data=data))
+            return
+        except RuntimeError:
+            pass
+
+        if self._loop is not None and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(self.broadcast(event=event, data=data), self._loop)
 
     @property
     def total_connections(self) -> int:

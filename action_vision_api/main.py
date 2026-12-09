@@ -310,6 +310,10 @@ class PenCameraSession:
 
     def stop(self):
         self.is_running = False
+        # Đợi luồng đọc cũ thoát hẳn để update_source() không để 2 luồng chạy song song
+        worker = self.worker_thread
+        if worker and worker.is_alive() and worker is not threading.current_thread():
+            worker.join(timeout=2.0)
         if self.reader:
             self.reader.release()
             self.reader = None
@@ -377,9 +381,10 @@ class MultiCameraManager:
         clean_type = (stream_type or "ipcam").strip().lower()
         key = self._make_key(clean_target, clean_type)
 
-        session = self.sessions.get(key)
-        if not session and clean_type == "ipcam":
-            session = self.sessions.get(clean_target)
+        with self.lock:
+            session = self.sessions.get(key)
+            if not session and clean_type == "ipcam":
+                session = self.sessions.get(clean_target)
 
         if not session:
             default_src = os.getenv("WEBCAM_SOURCE", "0") if clean_type == "webcam" else DEFAULT_CAMERA_SOURCE
@@ -430,6 +435,8 @@ def create_placeholder_frame(target_id: str, message: str = "Đang kết nối c
     key = f"{target_id}_{stream_type}_{message}"
     if key in _PLACEHOLDER_CACHE:
         return _PLACEHOLDER_CACHE[key]
+    if len(_PLACEHOLDER_CACHE) >= 64:  # giới hạn bộ nhớ đệm (tránh tràn RAM khi target_id ngẫu nhiên)
+        _PLACEHOLDER_CACHE.pop(next(iter(_PLACEHOLDER_CACHE)), None)
     
     img = np.zeros((480, 640, 3), dtype=np.uint8)
     img[:] = (24, 24, 27)  # Dark slate background

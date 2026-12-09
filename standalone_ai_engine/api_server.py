@@ -255,7 +255,12 @@ async def list_faces():
 async def analyze_image_base64(req: Base64AnalyzeRequest):
     """Phân tích toàn diện: Nhận diện khuôn mặt + Chống giả mạo + Đồng phục qua Base64."""
     img = decode_image_base64(req.image_base64)
-    res = pipeline.process_frame(img, weekday_override=req.weekday_override)
+    res = await asyncio.to_thread(
+        pipeline.process_frame,
+        img,
+        weekday_override=req.weekday_override,
+        use_temporal_tracking=False,
+    )
     return res
 
 
@@ -265,12 +270,19 @@ async def analyze_image_file(
     weekday_override: Optional[int] = Form(None)
 ):
     """Phân tích toàn diện qua tải file ảnh trực tiếp (multipart/form-data)."""
-    contents = await file.read()
+    contents = await file.read(MAX_IMAGE_BYTES + 1)
+    if len(contents) > MAX_IMAGE_BYTES:
+        raise HTTPException(413, "Tệp ảnh vượt quá giới hạn dung lượng cho phép.")
     arr = np.frombuffer(contents, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if img is None:
         raise HTTPException(400, "Tệp tải lên không phải ảnh hợp lệ.")
-    res = pipeline.process_frame(img, weekday_override=weekday_override)
+    res = await asyncio.to_thread(
+        pipeline.process_frame,
+        img,
+        weekday_override=weekday_override,
+        use_temporal_tracking=False,
+    )
     return res
 
 
@@ -375,28 +387,40 @@ async def inspect_uniform_base64(req: UniformInspectRequest):
     t0 = time.time()
     img = decode_image_base64(req.image_base64)
 
-    # 1. Phát hiện khuôn mặt (nếu có để hỗ trợ xác định thân người)
-    faces = pipeline.face_engine.recognize(img)
-    first_loc = faces[0]["location"] if faces else None
-
-    # 2. Quét toàn thân và kiểm tra đồng phục
-    uniform_res = pipeline.uniform_checker.check_uniform(
-        img,
-        face_location=first_loc,
-        weekday_override=req.weekday
-    )
-
-    annotated_b64 = None
-    if req.return_annotated:
-        annotated_img = pipeline.uniform_checker.draw_uniform_hud(img, uniform_res)
+    def _run_inspect():
+        # 1. Phát hiện khuôn mặt + kiểm tra chống giả mạo (liveness) cho từng khuôn mặt
+        faces = pipeline.face_engine.recognize(img)
         for f in faces:
-            top, right, bottom, left = f["location"]
-            cv2.rectangle(annotated_img, (left, top), (right, bottom), (255, 255, 0), 2)
-            cv2.putText(annotated_img, f"{f.get('name', 'Face')}", (left, max(15, top - 6)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 0), 1, cv2.LINE_AA)
-        _, buf = cv2.imencode(".jpg", annotated_img, [cv2.IMWRITE_JPEG_QUALITY, 85])
-        annotated_b64 = "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("utf-8")
+            loc = f.get("location")
+            if pipeline.anti_spoof is not None and loc is not None:
+                f["liveness"] = pipeline.anti_spoof.check_liveness(img, loc, track_id=None)
+            else:
+                f["liveness"] = {"is_real": True, "status": "SKIPPED", "confidence": 1.0}
+        first_loc = faces[0]["location"] if faces else None
 
+        # 2. Quét toàn thân và kiểm tra đồng phục
+        uniform_res = pipeline.uniform_checker.check_uniform(
+            img,
+            face_location=first_loc,
+            weekday_override=req.weekday
+        )
+
+        annotated_b64 = None
+        if req.return_annotated:
+            annotated_img = pipeline.uniform_checker.draw_uniform_hud(img, uniform_res)
+            for f in faces:
+                top, right, bottom, left = f["location"]
+                is_real_face = f.get("liveness", {}).get("is_real", True)
+                box_color = (255, 255, 0) if is_real_face else (0, 0, 255)
+                label = f.get("name", "Face") if is_real_face else f"SPOOF ({f.get('liveness', {}).get('status', 'FAKE')})"
+                cv2.rectangle(annotated_img, (left, top), (right, bottom), box_color, 2)
+                cv2.putText(annotated_img, label, (left, max(15, top - 6)),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, box_color, 1, cv2.LINE_AA)
+            _, buf = cv2.imencode(".jpg", annotated_img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            annotated_b64 = "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("utf-8")
+        return faces, uniform_res, annotated_b64
+
+    faces, uniform_res, annotated_b64 = await asyncio.to_thread(_run_inspect)
     dt = round((time.time() - t0) * 1000, 1)
 
     return {
@@ -419,21 +443,33 @@ async def inspect_uniform_upload(
     """
     API Riêng: Quét toàn bộ người & kiểm tra đồng phục bằng file ảnh tải lên.
     """
-    contents = await file.read()
+    contents = await file.read(MAX_IMAGE_BYTES + 1)
+    if len(contents) > MAX_IMAGE_BYTES:
+        raise HTTPException(413, "Tệp ảnh vượt quá giới hạn dung lượng cho phép.")
     arr = np.frombuffer(contents, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if img is None:
         raise HTTPException(400, "Tệp tải lên không phải ảnh hợp lệ.")
 
     t0 = time.time()
-    faces = pipeline.face_engine.recognize(img)
-    first_loc = faces[0]["location"] if faces else None
 
-    uniform_res = pipeline.uniform_checker.check_uniform(
-        img,
-        face_location=first_loc,
-        weekday_override=weekday
-    )
+    def _run_upload_inspect():
+        faces = pipeline.face_engine.recognize(img)
+        for f in faces:
+            loc = f.get("location")
+            if pipeline.anti_spoof is not None and loc is not None:
+                f["liveness"] = pipeline.anti_spoof.check_liveness(img, loc, track_id=None)
+            else:
+                f["liveness"] = {"is_real": True, "status": "SKIPPED", "confidence": 1.0}
+        first_loc = faces[0]["location"] if faces else None
+        uniform_res = pipeline.uniform_checker.check_uniform(
+            img,
+            face_location=first_loc,
+            weekday_override=weekday
+        )
+        return faces, uniform_res
+
+    faces, uniform_res = await asyncio.to_thread(_run_upload_inspect)
 
     annotated_b64 = None
     if return_annotated:

@@ -1,6 +1,6 @@
 from datetime import date, datetime, timezone
 from typing import Optional, Literal
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, model_validator
 
 
 def get_current_utc() -> datetime:
@@ -52,8 +52,21 @@ class DeviceBase(BaseModel):
 class DeviceControlRequest(BaseModel):
     pen_id: Optional[str] = Field(default=None, description="Mã chuồng")
     device_name: Optional[str] = Field(default=None, description="Tên thiết bị (quạt, đèn...)")
+    device_type: Optional[str] = Field(default=None, description="Tên/loại thiết bị (tương thích ngược pwa-ios)")
     device_id: Optional[str] = Field(default=None, description="Hoặc ID thiết bị")
-    action: Literal["turn_on", "turn_off", "toggle"] = Field(..., description="Hành động điều khiển")
+    action: Optional[Literal["turn_on", "turn_off", "toggle"]] = Field(default=None, description="Hành động điều khiển")
+    state: Optional[bool] = Field(default=None, description="Trạng thái bật/tắt boolean (tương thích ngược pwa-ios)")
+
+    @model_validator(mode="after")
+    def _normalize_legacy_fields(self) -> "DeviceControlRequest":
+        if not self.device_name and self.device_type:
+            self.device_name = self.device_type
+        if self.action is None:
+            if self.state is not None:
+                self.action = "turn_on" if self.state else "turn_off"
+            else:
+                raise ValueError("Cần cung cấp 'action' ('turn_on'|'turn_off'|'toggle') hoặc 'state' (true|false).")
+        return self
 
 
 class DeviceInDB(DeviceBase):

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -7,6 +8,7 @@ from app.config import get_settings
 from app.db.repositories.alerts import AlertsRepository
 from app.db.repositories.inventory import InventoryRepository
 from app.db.repositories.office import OfficeRepository, _is_valid_uuid
+from app.db.repositories.pens import PensRepository
 from app.db.repositories.staff import StaffRepository
 from app.db.supabase_client import get_supabase_client
 
@@ -53,22 +55,88 @@ def _matches_target_date(raw_ts: Optional[str], target_date: str, record_date_te
     return False
 
 
+def _discover_active_user_ids() -> list[str]:
+    """Discover distinct active tenant UUIDs so the 21:00 cron summarizes per user without wiping other users."""
+    found: set[str] = set()
+    try:
+        client = get_supabase_client()
+        for tbl in ("pens", "farm_finances", "staff"):
+            try:
+                rows = client.table(tbl).select("user_id").not_.is_("user_id", "null").limit(300).execute().data or []
+                for r in rows:
+                    uid = str(r.get("user_id") or "").strip()
+                    if _is_valid_uuid(uid):
+                        found.add(uid)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return sorted(found)
+
+
 async def run_end_of_day_office_summary(
     target_date: Optional[str] = None,
     user_id: Optional[str] = None,
+    _from_batch: bool = False,
 ) -> dict[str, Any]:
     """
     V-Argon Office End-of-Day AI Agent:
-    Tổng hợp toàn bộ hoạt động trong ngày gồm:
-    - Thu chi (`farm_finances`)
-    - Xuất nhập kho (`inventory_logs`: IMPORT / EXPORT)
-    - Xuất chuồng (`inventory_logs`: ANIMAL_EXPORT)
-    - Thu hoạch (`inventory_logs`: CROP_HARVEST)
-    Ghi chi tiết theo từng giờ vào cột `timestampt` của bảng `office` và tạo bản tổng kết cuối ngày.
+    Tổng hợp toàn bộ hoạt động trong ngày cô lập theo từng `user_id`.
+    Nếu được gọi từ cron 21:00 (`user_id=None`), tự động chạy riêng cho từng tài khoản hoạt động
+    thay vì xóa gộp dữ liệu của tất cả người dùng.
     """
     now_vn = datetime.now(VN_TZ)
     clean_date = (target_date or now_vn.date().isoformat()).strip()[:10]
+    clean_uid = str(user_id).strip() if user_id and str(user_id).strip() else None
+
+    if clean_uid is None and not _from_batch:
+        tenant_uids = _discover_active_user_ids()
+        if tenant_uids:
+            batch_results = []
+            for t_uid in tenant_uids:
+                res = await run_end_of_day_office_summary(
+                    target_date=clean_date,
+                    user_id=t_uid,
+                    _from_batch=True,
+                )
+                batch_results.append(res)
+            return {
+                "status": "success",
+                "report_date": clean_date,
+                "tenants_summarized": len(batch_results),
+                "count": sum(int(r.get("count", 0)) for r in batch_results),
+            }
+
+    user_id = clean_uid
     settings = get_settings()
+
+    # Xác định tập khu vực / vật nuôi / cây trồng thuộc sở hữu của user_id để tránh rò rỉ chéo
+    owned_pen_ids: Optional[set[str]] = None
+    owned_animal_ids: Optional[set[str]] = None
+    owned_crop_ids: Optional[set[str]] = None
+    if user_id:
+        try:
+            user_pens = PensRepository().list_all(user_id=user_id)
+            owned_pen_ids = {str(p.get("id")).strip() for p in user_pens if p.get("id")}
+        except Exception:
+            owned_pen_ids = set()
+
+        if owned_pen_ids:
+            try:
+                client = get_supabase_client()
+                ani_rows = client.table("animals").select("id,pen_id").in_("pen_id", list(owned_pen_ids)).limit(500).execute().data or []
+                owned_animal_ids = {str(a.get("id")).strip() for a in ani_rows if a.get("id")}
+            except Exception:
+                owned_animal_ids = set()
+            try:
+                client = get_supabase_client()
+                cr_rows = client.table("crops").select("id,pen_id").in_("pen_id", list(owned_pen_ids)).limit(500).execute().data or []
+                owned_crop_ids = {str(c.get("id")).strip() for c in cr_rows if c.get("id")}
+            except Exception:
+                owned_crop_ids = set()
+        else:
+            owned_animal_ids = set()
+            owned_crop_ids = set()
 
     office_repo = OfficeRepository()
     records_to_save: list[dict[str, Any]] = []
@@ -97,6 +165,10 @@ async def run_end_of_day_office_summary(
         q = client.table("farm_finances").select("*").order("created_at", desc=False).limit(300)
         if _is_valid_uuid(user_id):
             q = q.eq("user_id", user_id)
+        elif user_id:
+            q = q.eq("user_id", "00000000-0000-0000-0000-000000000000")
+        else:
+            q = q.is_("user_id", "null")
         res = q.execute()
         finances_rows = res.data or []
     except Exception as e:
@@ -138,10 +210,10 @@ async def run_end_of_day_office_summary(
             "timestampt": dt_vn.isoformat(),
         })
 
-    # 2. Thu thập Xuất Nhập Kho, Xuất Chuồng, Thu Hoạch từ `inventory_logs`
+    # 2. Thu thập Xuất Nhập Kho, Xuất Chuồng, Thu Hoạch từ `inventory_logs` (lọc đúng user_id)
     inv_logs: list[dict[str, Any]] = []
     try:
-        inv_logs = InventoryRepository().list_logs(limit=300)
+        inv_logs = InventoryRepository().list_logs(limit=300, user_id=user_id)
     except Exception as e:
         logger.warning(f"Office agent could not read inventory_logs: {e}")
 
@@ -295,11 +367,18 @@ async def run_end_of_day_office_summary(
         q_quotas = client.table("farm_hr_quotas").select("*").order("id", desc=True).limit(100)
         if _is_valid_uuid(user_id):
             q_quotas = q_quotas.eq("user_id", user_id)
+        elif user_id:
+            q_quotas = q_quotas.eq("user_id", "00000000-0000-0000-0000-000000000000")
+        else:
+            q_quotas = q_quotas.is_("user_id", "null")
         for idx, q in enumerate(q_quotas.execute().data or [], start=1):
+            if not _matches_target_date(q.get("created_at"), clean_date):
+                continue
             quotas_count += 1
             dt_vn = _parse_dt_vn(q.get("created_at"), now_vn)
-            comp = float(q.get("completed_qty") or 0)
-            targ = float(q.get("target_qty") or 0)
+            comp = float(q.get("completed_qty") if q.get("completed_qty") is not None else (q.get("completed") or 0))
+            targ = float(q.get("target_qty") if q.get("target_qty") is not None else (q.get("target") or 0))
+            task_label = q.get("task_title") or q.get("task_name") or "Công việc khoán"
             unit = str(q.get("unit") or "đơn vị")
             pct = round((comp / targ) * 100) if targ > 0 else 0
             records_to_save.append({
@@ -308,7 +387,7 @@ async def run_end_of_day_office_summary(
                 "hour_slot": dt_vn.strftime("%H:%M"),
                 "category": "nhan_su_khoan",
                 "code": f"KHOAN-{idx:02d}",
-                "item": f"Khoán: {q.get('staff_name')} — {q.get('task_title')}",
+                "item": f"Khoán: {q.get('staff_name')} — {task_label}",
                 "quantity_or_amount": comp,
                 "unit": unit,
                 "status": f"Đạt {pct}% ({comp:g}/{targ:g})",
@@ -320,6 +399,10 @@ async def run_end_of_day_office_summary(
         q_leaves = client.table("farm_hr_leaves").select("*").order("id", desc=True).limit(100)
         if _is_valid_uuid(user_id):
             q_leaves = q_leaves.eq("user_id", user_id)
+        elif user_id:
+            q_leaves = q_leaves.eq("user_id", "00000000-0000-0000-0000-000000000000")
+        else:
+            q_leaves = q_leaves.is_("user_id", "null")
         for idx, lv in enumerate(q_leaves.execute().data or [], start=1):
             if not _matches_target_date(lv.get("created_at"), clean_date, lv.get("leave_date")):
                 continue
@@ -343,10 +426,13 @@ async def run_end_of_day_office_summary(
     except Exception as e:
         logger.warning(f"Office agent could not read farm_hr_quotas/leaves: {e}")
 
-    # 3c. Thu thập Toàn Bộ Thông Báo & Cảnh Báo (`alerts`)
+    # 3c. Thu thập Toàn Bộ Thông Báo & Cảnh Báo (`alerts` — cô lập theo khu vực của user_id)
     try:
         alerts_rows = AlertsRepository().get_recent_alerts(limit=300)
         for idx, al in enumerate(alerts_rows, start=1):
+            pen_id = str(al.get("pen_id") or "").strip()
+            if owned_pen_ids is not None and pen_id not in owned_pen_ids:
+                continue
             created_at = al.get("created_at")
             if not _matches_target_date(created_at, clean_date):
                 continue
@@ -354,7 +440,6 @@ async def run_end_of_day_office_summary(
             dt_vn = _parse_dt_vn(created_at, now_vn)
             atype = str(al.get("alert_type") or "SYSTEM").strip()
             msg = str(al.get("message") or "").strip()
-            pen_id = str(al.get("pen_id") or "").strip()
             is_read = bool(al.get("is_read"))
             note_parts = [msg] if msg else []
             if pen_id:
@@ -388,15 +473,17 @@ async def run_end_of_day_office_summary(
         client = get_supabase_client()
         h_rows = client.table("health_logs").select("*").order("created_at", desc=False).limit(300).execute().data or []
         for idx, h in enumerate(h_rows, start=1):
+            animal_id = str(h.get("animal_id") or "Vật nuôi").strip()
+            if owned_animal_ids is not None and animal_id not in owned_animal_ids:
+                continue
             created_at = h.get("created_at")
             if not _matches_target_date(created_at, clean_date):
                 continue
             animal_health_count += 1
             dt_vn = _parse_dt_vn(created_at, now_vn)
-            animal_id = str(h.get("animal_id") or "Vật nuôi").strip()
             htype = str(h.get("type") or "Routine").strip()
             type_label = health_type_labels.get(htype, htype)
-            action_or_title = str(h.get("action") or h.get("title") or "").strip()
+            action_or_title = str(h.get("title") or h.get("action") or "").strip()
             raw_note = str(h.get("note") or "").strip()
             note_parts = [p for p in [action_or_title, raw_note] if p]
             records_to_save.append({
@@ -420,12 +507,14 @@ async def run_end_of_day_office_summary(
         client = get_supabase_client()
         w_rows = client.table("weight_logs").select("*").order("created_at", desc=False).limit(300).execute().data or []
         for idx, w in enumerate(w_rows, start=1):
+            animal_id = str(w.get("animal_id") or "Vật nuôi").strip()
+            if owned_animal_ids is not None and animal_id not in owned_animal_ids:
+                continue
             created_at = w.get("created_at")
             if not _matches_target_date(created_at, clean_date):
                 continue
             animal_weight_count += 1
             dt_vn = _parse_dt_vn(created_at, now_vn)
-            animal_id = str(w.get("animal_id") or "Vật nuôi").strip()
             weight_val = float(w.get("weight") or 0)
             records_to_save.append({
                 "user_id": user_id,
@@ -459,12 +548,14 @@ async def run_end_of_day_office_summary(
         client = get_supabase_client()
         cg_rows = client.table("crop_growth_logs").select("*").order("created_at", desc=False).limit(300).execute().data or []
         for idx, cg in enumerate(cg_rows, start=1):
+            cid = str(cg.get("crop_id") or "").strip()
+            if owned_crop_ids is not None and cid not in owned_crop_ids:
+                continue
             created_at = cg.get("created_at")
             if not _matches_target_date(created_at, clean_date):
                 continue
             crop_growth_count += 1
             dt_vn = _parse_dt_vn(created_at, now_vn)
-            cid = str(cg.get("crop_id") or "").strip()
             crop_label = crop_name_map.get(cid, cid or "Cây trồng")
             size_val = float(cg.get("size") or cg.get("height_or_size") or 0)
             raw_note = str(cg.get("note") or "").strip()
@@ -499,16 +590,18 @@ async def run_end_of_day_office_summary(
         client = get_supabase_client()
         cc_rows = client.table("crop_care_logs").select("*").order("created_at", desc=False).limit(300).execute().data or []
         for idx, cc in enumerate(cc_rows, start=1):
+            cid = str(cc.get("crop_id") or "").strip()
+            if owned_crop_ids is not None and cid not in owned_crop_ids:
+                continue
             created_at = cc.get("created_at")
             if not _matches_target_date(created_at, clean_date):
                 continue
             crop_care_count += 1
             dt_vn = _parse_dt_vn(created_at, now_vn)
-            cid = str(cc.get("crop_id") or "").strip()
             crop_label = crop_name_map.get(cid, cid or "Cây trồng")
             ctype = str(cc.get("type") or "Care").strip()
             type_label = care_type_labels.get(ctype, ctype)
-            action_txt = str(cc.get("action") or "").strip()
+            action_txt = str(cc.get("title") or cc.get("action") or "").strip()
             raw_note = str(cc.get("note") or "").strip()
             note_parts = [p for p in [action_txt, raw_note] if p]
             records_to_save.append({
@@ -557,7 +650,8 @@ async def run_end_of_day_office_summary(
                 f"Chi tiết theo giờ:\n{details_lines}\n\n"
                 "Hãy viết một đoạn tóm tắt quản trị cuối ngày súc tích (2-3 câu tiếng Việt), nêu rõ tình hình thu chi, biến động kho, xuất chuồng/thu hoạch và 1 lưu ý quản lý quan trọng."
             )
-            response = client.models.generate_content(
+            response = await asyncio.to_thread(
+                client.models.generate_content,
                 model=settings.GEMINI_MODEL,
                 contents=prompt,
             )

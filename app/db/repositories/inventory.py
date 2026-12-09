@@ -1,11 +1,13 @@
 import logging
 import re
+import threading
 from typing import Any, Optional
 from datetime import datetime, timezone
 from app.db.supabase_client import get_supabase_client
 
 logger = logging.getLogger("smart_manager.repo.inventory")
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_INVENTORY_LOCK = threading.Lock()
 
 
 def _is_valid_uuid(val: Optional[str]) -> bool:
@@ -161,6 +163,7 @@ class InventoryRepository:
             "unit": unit.strip(),
             "unit_price": float(unit_price),
             "min_threshold": max(0.0, float(min_threshold)),
+            "location": (location or "Kho Chính").strip(),
         }
         if clean_uid:
             payload["user_id"] = clean_uid
@@ -190,62 +193,65 @@ class InventoryRepository:
         Validates inventory stock to prevent negative stock values.
         Logs to inventory_logs if available.
         """
-        clean_uid = str(user_id).strip() if user_id else None
-        existing = self.get_by_name(item_name, user_id=clean_uid)
-        if not existing:
-            # Auto-create if importing a new item
-            if delta_quantity > 0:
-                existing = self.create_item(item_name=item_name, quantity=0.0, user_id=clean_uid)
-            else:
-                raise ValueError(f"Không tìm thấy vật tư '{item_name}' trong kho để xuất.")
+        with _INVENTORY_LOCK:
+            clean_uid = str(user_id).strip() if user_id else None
+            existing = self.get_by_name(item_name, user_id=clean_uid)
+            if not existing:
+                # Auto-create if importing a new item
+                if delta_quantity > 0:
+                    existing = self.create_item(item_name=item_name, quantity=0.0, user_id=clean_uid)
+                else:
+                    raise ValueError(f"Không tìm thấy vật tư '{item_name}' trong kho để xuất.")
 
-        current_qty = float(existing.get("quantity", 0))
-        new_qty = current_qty + delta_quantity
+            current_qty = float(existing.get("quantity", 0))
+            new_qty = current_qty + delta_quantity
 
-        if new_qty < 0:
-            raise ValueError(
-                f"Tồn kho không đủ! Vật tư '{existing.get('name')}' hiện chỉ còn {current_qty} {existing.get('unit')}, "
-                f"không thể xuất {abs(delta_quantity)} {existing.get('unit')}."
-            )
+            if new_qty < 0:
+                raise ValueError(
+                    f"Tồn kho không đủ! Vật tư '{existing.get('name')}' hiện chỉ còn {current_qty} {existing.get('unit')}, "
+                    f"không thể xuất {abs(delta_quantity)} {existing.get('unit')}."
+                )
 
-        existing["quantity"] = new_qty
-        existing["updated_at"] = datetime.now(timezone.utc).isoformat()
+            existing["quantity"] = new_qty
+            existing["updated_at"] = datetime.now(timezone.utc).isoformat()
 
-        # Update Supabase when unscoped or valid UUID
-        if not clean_uid or _is_valid_uuid(clean_uid):
-            try:
-                item_id = existing.get("id")
-                self.client.table(self._table).update({"quantity": new_qty}).eq("id", item_id).execute()
+            # Update Supabase when unscoped or valid UUID
+            if not clean_uid or _is_valid_uuid(clean_uid):
+                try:
+                    item_id = existing.get("id")
+                    self.client.table(self._table).update({"quantity": new_qty}).eq("id", item_id).execute()
 
-                # Record to inventory_logs
-                action_type = "IMPORT" if delta_quantity > 0 else "EXPORT"
-                log_entry: dict[str, Any] = {
-                    "item_name": existing.get("name"),
-                    "action_type": action_type,
-                    "amount": abs(delta_quantity),
-                    "pen_id": pen_id,
-                    "note": note or f"AI Agent adjust quantity: {delta_quantity}",
-                }
-                if clean_uid and _is_valid_uuid(clean_uid):
-                    log_entry["user_id"] = clean_uid
-                self.client.table(self._logs_table).insert(log_entry).execute()
-            except Exception as e:
-                logger.warning(f"Could not update inventory in Supabase: {e}")
+                    # Record to inventory_logs
+                    action_type = "IMPORT" if delta_quantity > 0 else "EXPORT"
+                    log_entry: dict[str, Any] = {
+                        "item_name": existing.get("name"),
+                        "action_type": action_type,
+                        "amount": abs(delta_quantity),
+                        "pen_id": pen_id,
+                        "note": note or f"AI Agent adjust quantity: {delta_quantity}",
+                    }
+                    if clean_uid and _is_valid_uuid(clean_uid):
+                        log_entry["user_id"] = clean_uid
+                    self.client.table(self._logs_table).insert(log_entry).execute()
+                except Exception as e:
+                    logger.warning(f"Could not update inventory in Supabase: {e}")
 
-        fallback_log: dict[str, Any] = {
-            "id": len(_INVENTORY_LOGS_FALLBACK) + 1,
-            "item_name": existing.get("name"),
-            "action_type": "IMPORT" if delta_quantity > 0 else "EXPORT",
-            "amount": abs(delta_quantity),
-            "pen_id": pen_id,
-            "note": note or f"AI Agent adjust quantity: {delta_quantity}",
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        }
-        if clean_uid:
-            fallback_log["user_id"] = clean_uid
-        _INVENTORY_LOGS_FALLBACK.insert(0, fallback_log)
+            fallback_log: dict[str, Any] = {
+                "id": len(_INVENTORY_LOGS_FALLBACK) + 1,
+                "item_name": existing.get("name"),
+                "action_type": "IMPORT" if delta_quantity > 0 else "EXPORT",
+                "amount": abs(delta_quantity),
+                "pen_id": pen_id,
+                "note": note or f"AI Agent adjust quantity: {delta_quantity}",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            if clean_uid:
+                fallback_log["user_id"] = clean_uid
+            _INVENTORY_LOGS_FALLBACK.insert(0, fallback_log)
+            if len(_INVENTORY_LOGS_FALLBACK) > 500:
+                del _INVENTORY_LOGS_FALLBACK[500:]
 
-        return existing
+            return existing
 
     def list_logs(
         self,

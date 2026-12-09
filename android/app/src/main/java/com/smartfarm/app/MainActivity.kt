@@ -167,6 +167,8 @@ fun MainAppScaffold(viewModel: FarmViewModel) {
                 ExtendedModulesScreen(
                     pens = pens,
                     defaultPenId = currentPenId.takeIf { it.isNotBlank() },
+                    userId = userSession?.userId,
+                    accessToken = userSession?.accessToken,
                     onBack = { navController.popBackStack() },
                     onEnrollFace = { name, role, penId, b1, b2, b3 ->
                         viewModel.enrollStaffFace("", name, role, penId, b1, b2, b3)

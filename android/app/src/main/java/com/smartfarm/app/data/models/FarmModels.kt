@@ -366,7 +366,7 @@ data class OperationLog(
     val id: String? = null,
     @SerializedName("action_type") val actionType: String = "IMPORT",
     @SerializedName("item_name") val itemName: String = "",
-    val quantity: Double = 0.0,
+    @SerializedName(value = "amount", alternate = ["quantity"]) val quantity: Double = 0.0,
     val unit: String? = null,
     @SerializedName("pen_id") val penId: String? = null,
     val note: String? = null,

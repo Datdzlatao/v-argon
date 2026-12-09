@@ -101,7 +101,7 @@ def build_live_newsfeed(
                     quick_api = {
                         "method": "POST",
                         "endpoint": "/api/devices/control",
-                        "body": {"device_type": "quạt", "state": True, "pen_id": a_pen},
+                        "body": {"action": "turn_on", "device_name": "quạt", "pen_id": a_pen},
                     }
             elif "lạnh" in low_msg or "đèn sưởi" in low_msg:
                 if any("sưởi" in dn or "đèn" in dn for dn in pen_active_devs):
@@ -114,7 +114,7 @@ def build_live_newsfeed(
                     quick_api = {
                         "method": "POST",
                         "endpoint": "/api/devices/control",
-                        "body": {"device_type": "đèn sưởi", "state": True, "pen_id": a_pen},
+                        "body": {"action": "turn_on", "device_name": "đèn sưởi", "pen_id": a_pen},
                     }
             elif "khô" in low_msg or "phun sương" in low_msg:
                 if any("sương" in dn or "mist" in dn for dn in pen_active_devs):
@@ -127,7 +127,7 @@ def build_live_newsfeed(
                     quick_api = {
                         "method": "POST",
                         "endpoint": "/api/devices/control",
-                        "body": {"device_type": "phun sương", "state": True, "pen_id": a_pen},
+                        "body": {"action": "turn_on", "device_name": "phun sương", "pen_id": a_pen},
                     }
             elif "LOW_STOCK" in a_type:
                 action_label = "Mở Kho vật tư"

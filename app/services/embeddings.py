@@ -29,61 +29,57 @@ class CustomGeminiEmbeddings(Embeddings):
         self.api_key = api_key or self.settings.GEMINI_API_KEY
         self.model = model or self.settings.EMBEDDING_MODEL
         self.dimension = dimension or self.settings.EMBEDDING_DIMENSION
+        self._client = None
         self._configured = False
 
-        if self.api_key:
+        if self.api_key and "your-gemini-api-key" not in self.api_key:
             try:
-                import google.generativeai as genai
-                genai.configure(api_key=self.api_key)
+                from google import genai
+                self._client = genai.Client(api_key=self.api_key)
                 self._configured = True
             except Exception as e:
-                logger.warning(f"Could not configure google.generativeai embeddings: {e}")
+                logger.warning(f"Could not configure google-genai embeddings client: {e}")
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         if not texts:
             return []
 
-        if not self._configured:
-            # Fallback mock/dummy embedding when API is unconfigured
-            return [[0.0] * self.dimension for _ in texts]
+        if not self._configured or self._client is None:
+            raise RuntimeError("Gemini Embeddings API key is not configured.")
 
-        try:
-            import google.generativeai as genai
-            res = genai.embed_content(
-                model=self.model,
-                content=texts,
-                task_type="retrieval_document",
+        from google.genai import types
+        res = self._client.models.embed_content(
+            model=self.model,
+            contents=texts,
+            config=types.EmbedContentConfig(
+                task_type="RETRIEVAL_DOCUMENT",
                 output_dimensionality=self.dimension,
-            )
-            # Google API returns dictionary containing list of embeddings
-            embeddings = res.get("embedding", [])
-            if embeddings and isinstance(embeddings[0], (int, float)):
-                # If only one text was embedded, it might be returned as a single list of floats
-                embeddings = [embeddings]
-            return embeddings
-        except Exception as e:
-            logger.error(f"Error generating document embeddings: {e}")
-            return [[0.0] * self.dimension for _ in texts]
+            ),
+        )
+        vectors = [list(emb.values) for emb in (res.embeddings or []) if getattr(emb, "values", None)]
+        if len(vectors) != len(texts):
+            raise RuntimeError("Incomplete embeddings response from Gemini API.")
+        return vectors
 
     def embed_query(self, text: str) -> List[float]:
-        if not text:
-            return [0.0] * self.dimension
+        if not text or not text.strip():
+            raise ValueError("Query text for embedding must not be empty.")
 
-        if not self._configured:
-            return [0.0] * self.dimension
+        if not self._configured or self._client is None:
+            raise RuntimeError("Gemini Embeddings API key is not configured.")
 
-        try:
-            import google.generativeai as genai
-            res = genai.embed_content(
-                model=self.model,
-                content=text,
-                task_type="retrieval_query",
+        from google.genai import types
+        res = self._client.models.embed_content(
+            model=self.model,
+            contents=text,
+            config=types.EmbedContentConfig(
+                task_type="RETRIEVAL_QUERY",
                 output_dimensionality=self.dimension,
-            )
-            return res.get("embedding", [0.0] * self.dimension)
-        except Exception as e:
-            logger.error(f"Error generating query embedding: {e}")
-            return [0.0] * self.dimension
+            ),
+        )
+        if not res.embeddings or not getattr(res.embeddings[0], "values", None):
+            raise RuntimeError("Empty query embedding returned by Gemini API.")
+        return list(res.embeddings[0].values)
 
 
 custom_embeddings = CustomGeminiEmbeddings()

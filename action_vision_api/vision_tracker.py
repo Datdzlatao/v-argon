@@ -33,7 +33,7 @@ from PIL import Image
 load_dotenv()
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-GEMINI_MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+GEMINI_MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 BACKEND_LOG_URL = os.getenv("BACKEND_LOG_URL", "http://localhost:8002/api/actions/log")
 
 # ==============================================================================
@@ -612,7 +612,7 @@ class VisionFSMTracker:
 
             # Độ vươn tay: khoảng cách trục Y từ cổ tay xuống vai (cổ tay vươn xuống thấp hơn vai)
             max_wrist_y = max(l_wrist["y"], r_wrist["y"])
-            wrist_reach = abs(max_wrist_y - sh_y)
+            wrist_reach = max(0.0, max_wrist_y - sh_y)
 
             # Điều kiện 1: Gập người
             cond_bending = (head_drop < 0.15) or (torso_angle < 120.0)

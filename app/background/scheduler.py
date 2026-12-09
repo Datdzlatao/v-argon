@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -31,7 +31,7 @@ async def run_morning_briefing() -> dict:
     animals_repo = AnimalsRepository()
     crops_repo = CropsRepository()
 
-    today_str = date.today().isoformat()
+    today_str = datetime.now(timezone(timedelta(hours=7))).date().isoformat()  # giờ Việt Nam (UTC+7)
     pending_tasks = []
     low_stocks = []
     sick_animals = []
@@ -85,7 +85,8 @@ async def run_morning_briefing() -> dict:
                 f"4. Cây trồng sắp thu hoạch:\n{crops_summary}\n\n"
                 "Hãy đóng vai Trợ lý Quản lý Trang trại Nông Nghiệp Thông Minh, tổng hợp thành một bản tin chào buổi sáng tràn đầy năng lượng, súc tích (3-5 câu), chỉ rõ việc ưu tiên nhất hôm nay."
             )
-            response = client.models.generate_content(
+            response = await asyncio.to_thread(
+                client.models.generate_content,
                 model=settings.GEMINI_MODEL,
                 contents=prompt,
             )

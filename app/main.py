@@ -84,6 +84,7 @@ async def lifespan(app: FastAPI):
     """
     logger.info("Initializing Smart Farm Multi-Pen System...")
 
+    ws_manager.bind_loop(asyncio.get_running_loop())
     start_env_watcher(interval_seconds=15)
     start_scheduler()
 
@@ -278,18 +279,22 @@ async def get_devices(pen_id: Optional[str] = None):
 
 @app.post("/api/devices/control", tags=["IoT Devices"])
 async def control_device_api(payload: DeviceControlRequest):
-    """Turn a device on/off or toggle."""
+    """Turn a device on/off or toggle (compatible with both Web/Android and PWA iOS payloads)."""
     try:
-        is_active = True if payload.action in ["turn_on", "toggle"] else False
+        is_toggle = payload.action == "toggle"
+        is_active = True if payload.action == "turn_on" else False
         updated = devices_repo.set_device_state(
             device_id=payload.device_id,
             pen_id=payload.pen_id,
             device_name=payload.device_name,
             is_active=is_active,
+            toggle=is_toggle,
         )
         await ws_manager.broadcast("device_update", updated)
         await _broadcast_newsfeed_update()
         return {"status": "success", "device": updated}
+    except ValueError as ve:
+        raise HTTPException(status_code=404, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -315,6 +320,8 @@ async def update_health_api(payload: AnimalHealthUpdate):
         await ws_manager.broadcast("animal_update", result)
         await _broadcast_newsfeed_update()
         return {"status": "success", "data": result}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -337,6 +344,8 @@ async def transfer_animal_api(payload: AnimalTransferRequest):
         )
         await ws_manager.broadcast("animal_transfer", result)
         return {"status": "success", "data": result}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -356,6 +365,8 @@ async def add_animal_api(payload: AnimalCreate):
         )
         await ws_manager.broadcast("animal_update", {"action": "create", "animal": created})
         return {"status": "success", "data": created}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -380,6 +391,8 @@ async def create_crop_api(payload: CropCreate):
         )
         await ws_manager.broadcast("crop_update", {"action": "create", "crop": created})
         return {"status": "success", "data": created}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -393,6 +406,8 @@ async def update_crop_quantity_api(crop_id: int, payload: CropQuantityUpdate):
         updated = crops_repo.update_quantity(crop_id=crop_id, quantity=delta_qty, mode=mode)
         await ws_manager.broadcast("crop_update", {"action": "update_quantity", "crop": updated})
         return {"status": "success", "data": updated}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -404,6 +419,8 @@ async def log_crop_growth_api(crop_id: int, payload: CropGrowthCreate):
         log_entry = crops_repo.log_growth(crop_id=crop_id, size=payload.size, note=payload.note or "")
         await ws_manager.broadcast("crop_growth_logs", log_entry)
         return {"status": "success", "data": log_entry}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -415,6 +432,8 @@ async def log_crop_care_api(crop_id: int, payload: CropCareCreate):
         care_entry = crops_repo.log_care(crop_id=crop_id, care_type=payload.type, note=payload.note or "")
         await ws_manager.broadcast("crop_care_logs", care_entry)
         return {"status": "success", "data": care_entry}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -436,6 +455,8 @@ async def log_feed_api(payload: FeedLogCreate):
         )
         await ws_manager.broadcast("feed_update", {"feed_log": feed_log, "inventory": updated_stock})
         return {"status": "success", "feed_log": feed_log, "stock_remaining": updated_stock.get("quantity")}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -732,6 +753,17 @@ async def trigger_briefing():
     try:
         result = await trigger_daily_briefing()
         return {"status": "success", "briefing": result}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/briefing/daily", tags=["Scheduler"])
+async def trigger_daily_briefing_pwa_alias():
+    """Backward-compatible daily briefing endpoint for PWA iOS (expects `briefing` as markdown string)."""
+    try:
+        result = await trigger_daily_briefing()
+        content = result.get("content", "") if isinstance(result, dict) else str(result)
+        return {"status": "success", "briefing": content, "details": result}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1054,6 +1086,8 @@ async def create_staff_api(payload: StaffCreate):
         return {"status": "success", "staff": created}
     except HTTPException:
         raise
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1084,6 +1118,8 @@ async def update_staff_wage_api(
         return {"status": "success", "staff": updated}
     except HTTPException:
         raise
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1114,35 +1150,56 @@ async def checkin_staff_api(payload: StaffCheckInRequest):
     Tự động kết nối Standalone AI Engine để trích xuất danh tính và chống giả mạo (liveness).
     """
     try:
-        staff_id = payload.staff_id
+        if not payload.user_id or not payload.user_id.strip():
+            raise HTTPException(status_code=400, detail="Thiếu user_id.")
+
+        staff_id = (payload.staff_id or "").strip() or None
         staff_name = "Nhân sự"
         confidence = 1.0
         is_real = True
         check_type = payload.check_type or "check_in"
 
-        # Nếu có ảnh Base64, gửi tới AI Vision Engine để quét mặt
+        # Nếu có ảnh Base64, gửi tới AI Vision Engine để quét mặt và kiểm tra chống giả mạo
         if payload.image_base64:
-            vision_result = face_service.analyze_face_base64(payload.image_base64)
+            if len(payload.image_base64) > int(MAX_IMAGE_BYTES * 1.4):
+                raise HTTPException(status_code=413, detail="Ảnh chấm công vượt quá dung lượng cho phép.")
+            vision_result = await asyncio.to_thread(face_service.analyze_face_base64, payload.image_base64)
             faces = vision_result.get("faces", [])
-            if faces:
-                best_face = faces[0]
-                matched_id = best_face.get("student_id")
-                if matched_id and matched_id != "UNKNOWN":
-                    staff_id = matched_id
-                    staff_name = best_face.get("student_name", staff_name)
-                    confidence = float(best_face.get("confidence", 0.95))
-                    liveness = best_face.get("liveness", {})
-                    is_real = liveness.get("is_real", True)
+            if not faces:
+                raise HTTPException(status_code=400, detail="Không phát hiện thấy khuôn mặt trong ảnh chụp.")
+
+            best_face = faces[0]
+            liveness = best_face.get("liveness", {})
+            is_real = bool(liveness.get("is_real", True))
+            spoof_status = liveness.get("status", "SPOOF")
+            if not is_real:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Phát hiện giả mạo khuôn mặt ({spoof_status}) — Hệ thống từ chối chấm công!",
+                )
+
+            matched_id = best_face.get("student_id")
+            confidence = float(best_face.get("confidence", 0.0))
+            if not matched_id or matched_id == "UNKNOWN" or confidence < 0.42:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Không nhận diện được khuôn mặt nhân sự đã đăng ký (Người lạ hoặc ảnh mờ).",
+                )
+
+            staff_id = matched_id
+            staff_name = best_face.get("name") or best_face.get("student_name") or staff_name
 
         if not staff_id:
             raise HTTPException(status_code=400, detail="Không nhận diện được khuôn mặt nhân sự hoặc thiếu staff_id.")
-        if not payload.user_id or not payload.user_id.strip():
-            raise HTTPException(status_code=400, detail="Thiếu user_id.")
 
-        # Lấy thông tin nhân sự từ DB theo user_id
+        # Lấy thông tin nhân sự từ DB theo user_id (chặn chấm công chéo tài khoản / tạo nhân sự ma)
         staff_info = staff_repo.get_by_id(staff_id, user_id=payload.user_id)
-        if staff_info:
-            staff_name = staff_info.get("name", staff_name)
+        if not staff_info:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Nhân sự mã '{staff_id}' không thuộc danh sách trang trại của tài khoản hiện tại.",
+            )
+        staff_name = staff_info.get("name", staff_name)
 
         action_label = "Vào ca" if check_type == "check_in" else ("Tan ca" if check_type == "check_out" else "Chấm công")
         note_text = payload.note or (f"Quét FaceID ({action_label})" if payload.image_base64 else f"Chấm công {action_label} mọi lúc")
@@ -1187,7 +1244,9 @@ async def checkin_upload_api(
     """
     try:
         import base64
-        contents = await file.read()
+        contents = await file.read(MAX_IMAGE_BYTES + 1)
+        if len(contents) > MAX_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="Tệp ảnh vượt quá giới hạn dung lượng cho phép.")
         b64_str = base64.b64encode(contents).decode("utf-8")
         action_label = "Vào ca" if check_type == "check_in" else ("Tan ca" if check_type == "check_out" else "Chấm công")
         req = StaffCheckInRequest(
@@ -1241,7 +1300,31 @@ async def enroll_staff_face_api(
         if not user_id or not user_id.strip():
             raise HTTPException(status_code=400, detail="Thiếu user_id.")
 
-        # 1. Đăng ký vào cơ sở dữ liệu nhân sự (tự tăng ID số nếu staff_id trống)
+        # 1. Đọc và kiểm tra tệp ảnh TRƯỚC khi tạo bản ghi DB (tránh sinh bản ghi nhân sự mồ côi khi thiếu/lỗi ảnh)
+        is_three_angles = bool(file_thang and file_nghieng_trai and file_nghieng_phai)
+        c_thang = c_trai = c_phai = single_contents = None
+        single_filename = None
+
+        if is_three_angles:
+            c_thang = await file_thang.read(MAX_IMAGE_BYTES + 1)
+            c_trai = await file_nghieng_trai.read(MAX_IMAGE_BYTES + 1)
+            c_phai = await file_nghieng_phai.read(MAX_IMAGE_BYTES + 1)
+            if max(len(c_thang), len(c_trai), len(c_phai)) > MAX_IMAGE_BYTES:
+                raise HTTPException(status_code=413, detail="Ảnh đăng ký FaceID vượt quá giới hạn dung lượng.")
+            if not c_thang or not c_trai or not c_phai:
+                raise HTTPException(status_code=400, detail="Một trong 3 ảnh góc mặt bị rỗng.")
+        else:
+            target = file or file_thang
+            if not target:
+                raise HTTPException(status_code=400, detail="Vui lòng cung cấp ít nhất 1 ảnh khuôn mặt hoặc đủ 3 góc eKYC.")
+            single_contents = await target.read(MAX_IMAGE_BYTES + 1)
+            if len(single_contents) > MAX_IMAGE_BYTES:
+                raise HTTPException(status_code=413, detail="Ảnh đăng ký FaceID vượt quá giới hạn dung lượng.")
+            if not single_contents:
+                raise HTTPException(status_code=400, detail="Tệp ảnh khuôn mặt bị rỗng.")
+            single_filename = target.filename
+
+        # 2. Đăng ký vào cơ sở dữ liệu nhân sự (tự tăng ID số nếu staff_id trống)
         created = staff_repo.create_staff(
             staff_id=(staff_id or "").strip() or None,
             name=sname,
@@ -1251,35 +1334,34 @@ async def enroll_staff_face_api(
         )
         sid = str(created.get("id") or staff_id or "").strip()
 
-        # 2. Xử lý ảnh khuôn mặt
-        if file_thang and file_nghieng_trai and file_nghieng_phai:
-            c_thang = await file_thang.read()
-            c_trai = await file_nghieng_trai.read()
-            c_phai = await file_nghieng_phai.read()
-
-            vision_resp = face_service.enroll_face_3_angles(
-                staff_id=sid,
-                staff_name=sname,
-                thang_bytes=c_thang,
-                trai_bytes=c_trai,
-                phai_bytes=c_phai
-            )
-        else:
-            target = file or file_thang
-            if not target:
-                raise HTTPException(status_code=400, detail="Vui lòng cung cấp ít nhất 1 ảnh khuôn mặt hoặc đủ 3 góc eKYC.")
-            contents = await target.read()
-            vision_resp = face_service.enroll_face(
-                staff_id=sid,
-                staff_name=sname,
-                image_bytes=contents,
-                filename=target.filename or f"{sid}_thang.jpg",
-            )
+        # 3. Trích xuất và lưu FaceID; rollback bản ghi DB nếu không phát hiện được khuôn mặt hợp lệ
+        try:
+            if is_three_angles:
+                vision_resp = await asyncio.to_thread(
+                    face_service.enroll_face_3_angles,
+                    staff_id=sid,
+                    staff_name=sname,
+                    thang_bytes=c_thang,
+                    trai_bytes=c_trai,
+                    phai_bytes=c_phai,
+                )
+            else:
+                vision_resp = await asyncio.to_thread(
+                    face_service.enroll_face,
+                    staff_id=sid,
+                    staff_name=sname,
+                    image_bytes=single_contents,
+                    filename=single_filename or f"{sid}_thang.jpg",
+                )
+        except Exception as enroll_err:
+            staff_repo.delete_staff(sid, user_id=user_id)
+            raise enroll_err
 
         if isinstance(vision_resp, dict) and vision_resp.get("status") == "error":
+            staff_repo.delete_staff(sid, user_id=user_id)
             raise HTTPException(
                 status_code=422,
-                detail=vision_resp.get("message") or "Không tìm thấy khuôn mặt rõ nét trong ảnh cung cấp."
+                detail=vision_resp.get("message") or "Không tìm thấy khuôn mặt rõ nét trong ảnh cung cấp.",
             )
 
         await ws_manager.broadcast("staff_update", {"action": "enroll", "staff": created})
@@ -1327,10 +1409,13 @@ async def scan_uniform_api(payload: UniformInspectRequest):
     Truyền dữ liệu trực tiếp vào Standalone AI Engine (Port 8001).
     """
     try:
-        return face_service.inspect_uniform_base64(
+        if len(payload.image_base64) > int(MAX_IMAGE_BYTES * 1.4):
+            raise HTTPException(status_code=413, detail="Ảnh quét trang phục vượt quá giới hạn dung lượng.")
+        return await asyncio.to_thread(
+            face_service.inspect_uniform_base64,
             image_base64=payload.image_base64,
             weekday=payload.weekday or -1,
-            return_annotated=payload.return_annotated if payload.return_annotated is not None else True
+            return_annotated=payload.return_annotated if payload.return_annotated is not None else True,
         )
     except Exception as e:
         logger.error(f"Uniform scan error: {e}")
@@ -1347,12 +1432,15 @@ async def scan_uniform_upload_api(
     """
     try:
         import base64
-        contents = await file.read()
+        contents = await file.read(MAX_IMAGE_BYTES + 1)
+        if len(contents) > MAX_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="Ảnh quét trang phục vượt quá giới hạn dung lượng.")
         b64_str = base64.b64encode(contents).decode("utf-8")
-        return face_service.inspect_uniform_base64(
+        return await asyncio.to_thread(
+            face_service.inspect_uniform_base64,
             image_base64=b64_str,
             weekday=weekday,
-            return_annotated=True
+            return_annotated=True,
         )
     except Exception as e:
         logger.error(f"Uniform upload scan error: {e}")
@@ -1376,8 +1464,11 @@ async def staff_live_scan_api(payload: StaffLiveScanRequest):
       Tự động ghi nhận chấm công (kèm cooldown 12s tránh spam liên tục) và phát WebSocket
     """
     try:
-        # Gọi phân tích AI toàn diện
-        inspect_res = face_service.inspect_uniform_base64(
+        if len(payload.image_base64) > int(MAX_IMAGE_BYTES * 1.4):
+            raise HTTPException(status_code=413, detail="Khung hình live-scan vượt quá dung lượng cho phép.")
+        # Gọi phân tích AI toàn diện trong worker thread để không nghẽn event loop
+        inspect_res = await asyncio.to_thread(
+            face_service.inspect_uniform_base64,
             image_base64=payload.image_base64,
             weekday=payload.weekday if payload.weekday is not None else -1,
             return_annotated=payload.return_annotated if payload.return_annotated is not None else False,
@@ -1410,30 +1501,34 @@ async def staff_live_scan_api(payload: StaffLiveScanRequest):
                     cooldown_key = f"{payload.user_id.strip()}:{sid}"
                     last_time = _live_checkin_cooldown.get(cooldown_key, 0)
 
-                    # Cooldown 12 giây cho cùng 1 nhân sự
+                    # Cooldown 12 giây cho cùng 1 nhân sự (chỉ ghi nhận & phát WS khi hết cooldown)
                     if now - last_time >= 12.0:
+                        if len(_live_checkin_cooldown) > 512:
+                            cutoff = now - 60.0
+                            for k in [k for k, ts in _live_checkin_cooldown.items() if ts < cutoff]:
+                                _live_checkin_cooldown.pop(k, None)
                         _live_checkin_cooldown[cooldown_key] = now
                         attendance_record = staff_repo.log_attendance(
                             staff_id=sid,
                             staff_name=sname,
-                            pen_id=payload.pen_id or "123",
-                            status="present",
+                            pen_id=payload.pen_id or owned_staff.get("pen_id") or "123",
+                            status="present" if (payload.check_type or "check_in") != "check_out" else "completed",
                             check_type=payload.check_type or "check_in",
                             confidence=valid_face.get("confidence", 1.0),
                             is_real=True,
                             note=f"Quét FaceID Live Camera 24/7 ({payload.check_type or 'Vào ca'})",
                             user_id=payload.user_id,
                         )
-                    checked_in = True
-                    await ws_manager.broadcast("staff_checkin", {
-                        "attendance": attendance_record,
-                        "staff_id": sid,
-                        "staff_name": sname,
-                        "check_type": payload.check_type or "check_in",
-                        "mode": "live_stream",
-                    })
-                else:
-                    cooldown_active = True
+                        checked_in = True
+                        await ws_manager.broadcast("staff_checkin", {
+                            "attendance": attendance_record,
+                            "staff_id": sid,
+                            "staff_name": sname,
+                            "check_type": payload.check_type or "check_in",
+                            "mode": "live_stream",
+                        })
+                    else:
+                        cooldown_active = True
 
         return {
             "status": "success",

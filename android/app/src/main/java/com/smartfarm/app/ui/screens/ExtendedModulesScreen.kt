@@ -71,9 +71,9 @@ data class LeaveRow(
 data class QuotaRow(
     val id: Long? = null,
     @SerializedName("staff_name") val staffName: String = "",
-    @SerializedName("task_name") val taskName: String = "",
-    val target: Double = 0.0,
-    val completed: Double = 0.0,
+    @SerializedName(value = "task_name", alternate = ["task_title"]) val taskName: String = "",
+    @SerializedName(value = "target", alternate = ["target_qty"]) val target: Double = 0.0,
+    @SerializedName(value = "completed", alternate = ["completed_qty"]) val completed: Double = 0.0,
     val unit: String = "kg"
 )
 
@@ -109,6 +109,8 @@ data class StaffWageRow(
 fun ExtendedModulesScreen(
     pens: List<Pen> = emptyList(),
     defaultPenId: String? = null,
+    userId: String? = null,
+    accessToken: String? = null,
     onBack: () -> Unit,
     onEnrollFace: (String, String, String?, ByteArray, ByteArray?, ByteArray?) -> Unit = { _, _, _, _, _, _ -> },
     onQuickAccessCrop: (String, String?) -> Unit = { _, _ -> }
@@ -116,7 +118,10 @@ fun ExtendedModulesScreen(
     var selectedTab by remember { mutableStateOf(0) }
     val tabs = listOf("Thu Chi", "Office", "Nhân Sự", "Tem QR")
     val scope = rememberCoroutineScope()
-    val supabase = remember { SupabaseRestClient() }
+    val supabase = remember(accessToken) { SupabaseRestClient().also { it.authToken = accessToken } }
+    // Luôn giới hạn truy vấn theo tài khoản hiện tại (không đọc dữ liệu của người dùng khác)
+    fun scoped(base: Map<String, String>): Map<String, String> =
+        if (userId.isNullOrBlank()) base else base + ("user_id" to "eq.$userId")
     val httpClient = remember {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -172,7 +177,7 @@ fun ExtendedModulesScreen(
         try {
             val finList = supabase.queryList<FinanceRow>(
                 "farm_finances",
-                mapOf("order" to "id.desc", "limit" to "30"),
+                scoped(mapOf("order" to "id.desc", "limit" to "30")),
                 object : TypeToken<List<FinanceRow>>() {}
             )
             finances.clear()
@@ -180,7 +185,7 @@ fun ExtendedModulesScreen(
 
             val leaveList = supabase.queryList<LeaveRow>(
                 "farm_hr_leaves",
-                mapOf("order" to "id.desc", "limit" to "20"),
+                scoped(mapOf("order" to "id.desc", "limit" to "20")),
                 object : TypeToken<List<LeaveRow>>() {}
             )
             leaves.clear()
@@ -188,7 +193,7 @@ fun ExtendedModulesScreen(
 
             val quotaList = supabase.queryList<QuotaRow>(
                 "farm_hr_quotas",
-                mapOf("order" to "id.desc", "limit" to "20"),
+                scoped(mapOf("order" to "id.desc", "limit" to "20")),
                 object : TypeToken<List<QuotaRow>>() {}
             )
             quotas.clear()
@@ -196,16 +201,17 @@ fun ExtendedModulesScreen(
 
             val qrList = supabase.queryList<QrRow>(
                 "farm_video_qrs",
-                mapOf("order" to "id.desc", "limit" to "20"),
+                scoped(mapOf("order" to "id.desc", "limit" to "20")),
                 object : TypeToken<List<QrRow>>() {}
             )
             qrs.clear()
             qrs.addAll(qrList)
 
             val loadedCrops = try {
-                supabase.queryList<Crop>(
+                val penIds = pens.map { it.id }.filter { it.isNotBlank() }
+                if (penIds.isEmpty()) emptyList() else supabase.queryList<Crop>(
                     "crops",
-                    mapOf("order" to "id.desc"),
+                    mapOf("order" to "id.desc", "pen_id" to "in.(${penIds.joinToString(",")})"),
                     object : TypeToken<List<Crop>>() {}
                 )
             } catch (_: Exception) { emptyList() }
@@ -215,7 +221,7 @@ fun ExtendedModulesScreen(
             val supaStaff = try {
                 supabase.queryList<StaffWageRow>(
                     "staff",
-                    mapOf("order" to "id.asc"),
+                    scoped(mapOf("order" to "id.asc")),
                     object : TypeToken<List<StaffWageRow>>() {}
                 )
             } catch (_: Exception) { emptyList() }
@@ -236,6 +242,7 @@ fun ExtendedModulesScreen(
                 try {
                     val urlBuilder = StringBuilder("${ApiConfig.backendUrl.trimEnd('/')}/api/office/records?limit=50")
                     if (officeDate.isNotBlank()) urlBuilder.append("&report_date=$officeDate")
+                    if (!userId.isNullOrBlank()) urlBuilder.append("&user_id=${java.net.URLEncoder.encode(userId, "UTF-8")}")
                     val req = Request.Builder()
                         .url(urlBuilder.toString())
                         .get()

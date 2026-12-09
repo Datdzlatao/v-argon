@@ -41,7 +41,7 @@ import {
   ModalCropTracking,
   ModalCropCare,
 } from '../components/Modals';
-import { ShieldAlert, Sparkles, Sprout, ArrowRight, Home as HomeIcon, LayoutGrid, Briefcase, Lock, Video, UserCheck, Building2 } from 'lucide-react';
+import { ShieldAlert, Sparkles, Sprout, ArrowRight, ArrowLeftRight, Home as HomeIcon, LayoutGrid, Briefcase, Lock, Video, UserCheck, Building2 } from 'lucide-react';
 import {
   OperationLog,
   OperationActionType,
@@ -256,18 +256,23 @@ export default function Home() {
     }
   };
 
-  const handleUpgradePenScale = async (penId: string) => {
-    savePenScale(penId, 'large');
+  const handleChangePenScale = async (penId: string, newScale: PenScale) => {
+    if (!penId) return;
+    savePenScale(penId, newScale);
     setPens((prev) =>
-      prev.map((p) => (p.id === penId ? { ...p, scale: 'large' } : p))
+      prev.map((p) => (p.id === penId ? { ...p, scale: newScale } : p))
     );
     try {
-      await supabase.from('pens').update({ scale: 'large' }).eq('id', penId);
+      await supabase.from('pens').update({ scale: newScale }).eq('id', penId);
     } catch {}
     try {
-      await updatePenMetadataAPI(penId, { scale: 'large' });
+      await updatePenMetadataAPI(penId, { scale: newScale });
     } catch {}
-    showRealtimeNotification('pens', 'Đã nâng cấp lên Quy mô lớn — Mở khóa Giám sát hành động & Chấm công!');
+    if (newScale === 'large') {
+      showRealtimeNotification('pens', 'Đã chuyển sang Quy mô lớn — Mở khóa Giám sát hành động & Chấm công!');
+    } else {
+      showRealtimeNotification('pens', 'Đã chuyển về Quy mô nhỏ, vừa — Đã ẩn Giám sát hành động & Chấm công.');
+    }
   };
 
   // Target item for detailed modal views
@@ -679,6 +684,8 @@ export default function Home() {
         (payload: any) => {
           const newLog = payload.new;
           if (!newLog) return;
+          // Chỉ xử lý cảnh báo của chuồng thuộc tài khoản hiện tại (không kêu báo động vì chuồng người khác)
+          if (!userPenIdsRef.current.has(String(newLog.pen_id ?? '').trim().toLowerCase())) return;
           checkSensorAlert(newLog.pen_id, newLog);
 
           if (isSameId(newLog.pen_id, currentPenIdRef.current)) {
@@ -899,7 +906,7 @@ export default function Home() {
         { event: 'INSERT', schema: 'public', table: 'staff_attendance' },
         (payload: any) => {
           const newAtt = payload.new;
-          if (newAtt) {
+          if (newAtt && newAtt.user_id && newAtt.user_id === activeUserIdRef.current) {
             const actionText = newAtt.check_type === 'check_out' ? 'tan ca' : 'vào ca';
             showRealtimeNotification('staff', `👤 Nhân sự ${newAtt.staff_name || newAtt.staff_id} đã ${actionText} (${newAtt.pen_id || 'Trang trại'})`);
           }
@@ -920,6 +927,8 @@ export default function Home() {
 
     const continuousDatabaseSync = async () => {
       if (!isMounted || isFetching) return;
+      // Tab đang ẩn thì không truy vấn DB (Realtime + WebSocket vẫn đẩy thay đổi)
+      if (typeof document !== 'undefined' && document.hidden) return;
       const activePen = currentPenIdRef.current;
       if (!activePen) return;
 
@@ -947,8 +956,8 @@ export default function Home() {
       }
     };
 
-    // Chu kỳ 2000ms (2 giây): Luôn lắng nghe và tải trực tiếp dữ liệu mới nhất
-    const syncInterval = setInterval(continuousDatabaseSync, 2000);
+    // Chu kỳ 15s: Realtime/WebSocket đã đẩy thay đổi tức thì, vòng này chỉ là lớp dự phòng
+    const syncInterval = setInterval(continuousDatabaseSync, 15000);
 
     return () => {
       isMounted = false;
@@ -1205,20 +1214,29 @@ export default function Home() {
             </button>
           </div>
 
-          <div className="hidden md:flex items-center gap-2 text-xs text-slate-500 whitespace-nowrap shrink-0">
-            <span>Đang xem:</span>
-            <span className="font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
+          <div className="flex items-center gap-2 text-xs text-slate-500 whitespace-nowrap shrink-0">
+            <span className="hidden md:inline">Đang xem:</span>
+            <span className="hidden md:inline font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
               {currentPen.name}
             </span>
-            <span
-              className={`font-semibold px-2 py-1 rounded-lg border text-[11px] ${
+            <button
+              type="button"
+              onClick={() =>
+                handleChangePenScale(
+                  currentPenId,
+                  (currentPen?.scale || 'large') === 'large' ? 'small_medium' : 'large'
+                )
+              }
+              title="Nhấn để chuyển đổi quy mô khu vực"
+              className={`inline-flex items-center gap-1.5 font-semibold px-2.5 py-1 rounded-lg border text-[11px] transition cursor-pointer ${
                 (currentPen?.scale || 'large') === 'large'
-                  ? 'bg-teal-50 text-teal-800 border-teal-200'
-                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                  ? 'bg-teal-50 text-teal-800 border-teal-200 hover:bg-teal-100'
+                  : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
               }`}
             >
-              {(currentPen?.scale || 'large') === 'large' ? 'Quy mô lớn' : 'Quy mô nhỏ, vừa'}
-            </span>
+              <span>{(currentPen?.scale || 'large') === 'large' ? 'Quy mô lớn' : 'Quy mô nhỏ, vừa'}</span>
+              <ArrowLeftRight className="w-3 h-3 opacity-70" />
+            </button>
           </div>
         </div>
       </div>
@@ -1426,6 +1444,25 @@ export default function Home() {
               {/* F & G. Camera Giám Sát Hành Động & Chấm Công (Mở khóa ở Quy mô lớn) */}
               {(currentPen?.scale || 'large') === 'large' ? (
                 <>
+                  <div className="bg-white rounded-2xl border border-teal-200/80 shadow-sm px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200 whitespace-nowrap">
+                        Quy mô lớn
+                      </span>
+                      <span className="text-xs text-slate-600">
+                        Khu vực <strong className="text-slate-800">{currentPen.name}</strong> đang mở khóa Giám sát hành động &amp; Chấm công.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleChangePenScale(currentPenId, 'small_medium')}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-semibold transition whitespace-nowrap cursor-pointer shrink-0"
+                    >
+                      <ArrowLeftRight className="w-3.5 h-3.5" />
+                      Chuyển về Quy mô nhỏ, vừa
+                    </button>
+                  </div>
+
                   <div id="section-camera">
                     <FeedPenCamera
                       currentPenId={currentPenId}
@@ -1469,7 +1506,7 @@ export default function Home() {
 
                     <button
                       type="button"
-                      onClick={() => handleUpgradePenScale(currentPenId)}
+                      onClick={() => handleChangePenScale(currentPenId, 'large')}
                       className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-sm transition whitespace-nowrap cursor-pointer shrink-0"
                     >
                       <Building2 className="w-3.5 h-3.5" />

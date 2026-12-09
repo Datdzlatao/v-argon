@@ -307,18 +307,22 @@ CREATE TABLE IF NOT EXISTS public.farm_video_qrs (
 ALTER TABLE public.inventory ADD COLUMN IF NOT EXISTS min_threshold DOUBLE PRECISION DEFAULT 5.0;
 ALTER TABLE public.inventory ADD COLUMN IF NOT EXISTS location TEXT DEFAULT 'Kho Chính';
 
--- Bổ sung ràng buộc UNIQUE cho inventory.name để chống trùng lặp và hỗ trợ ON CONFLICT
+-- Tên vật tư chỉ cần duy nhất TRONG từng tài khoản (UNIQUE(name) toàn cục khiến 2 user không thể cùng có 'Cám ...')
 DO $$
 BEGIN
+    ALTER TABLE public.inventory DROP CONSTRAINT IF EXISTS inventory_name_key;
     IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint WHERE conname = 'inventory_name_key'
+        SELECT 1 FROM pg_constraint WHERE conname = 'inventory_user_name_key'
     ) THEN
-        ALTER TABLE public.inventory ADD CONSTRAINT inventory_name_key UNIQUE (name);
+        ALTER TABLE public.inventory ADD CONSTRAINT inventory_user_name_key UNIQUE (user_id, name);
     END IF;
 EXCEPTION
     WHEN duplicate_table OR duplicate_object THEN
         NULL;
 END $$;
+
+-- Dữ liệu mẫu (user_id IS NULL): UNIQUE(user_id,name) không chặn NULL nên cần index riêng
+CREATE UNIQUE INDEX IF NOT EXISTS inventory_seed_name_key ON public.inventory (name) WHERE user_id IS NULL;
 
 -- Bổ sung cột smell_level cho bảng env_logs nếu chưa có
 ALTER TABLE public.env_logs ADD COLUMN IF NOT EXISTS smell_level DOUBLE PRECISION DEFAULT 0.0;
@@ -347,7 +351,7 @@ BEGIN
           AND tablename IN ('pens', 'env_logs', 'devices', 'animals', 'health_logs', 
                             'weight_logs', 'feed_logs', 'crops', 'crop_growth_logs', 
                             'crop_care_logs', 'inventory', 'inventory_logs', 'usage_logs', 
-                            'alerts', 'schedules', 'field', 'chat_messages', 'staff', 'staff_attendance',
+                            'alerts', 'schedules', 'chat_messages', 'staff', 'staff_attendance',
                             'farm_finances', 'farm_office_records', 'office', 'farm_automation_rules',
                             'farm_hr_leaves', 'farm_hr_quotas', 'farm_video_qrs')
     LOOP
@@ -409,7 +413,7 @@ VALUES
     ('Cám Con Cò Siêu Tăng Trọng', 'Feed', 85.0, 'kg', 15000.0, 20.0),
     ('Kháng Sinh Amoxicillin 50%', 'Medicine', 3.0, 'hộp', 120000.0, 5.0),
     ('Phân Bón NPK Dinh Dưỡng Dưa', 'Fertilizer', 15.0, 'kg', 25000.0, 30.0)
-ON CONFLICT (name) DO UPDATE SET quantity = EXCLUDED.quantity;
+ON CONFLICT (name) WHERE user_id IS NULL DO UPDATE SET quantity = EXCLUDED.quantity;
 
 -- Bước 4.5: Nạp schedules & alerts
 INSERT INTO public.schedules (pen_id, task_name, target_date, status, note)
