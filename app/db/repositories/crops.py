@@ -2,6 +2,7 @@ import logging
 from typing import Any, Optional
 from datetime import date, datetime, timedelta, timezone
 from app.db.supabase_client import get_supabase_client
+from app.db.db_logger import log_db_operation
 
 logger = logging.getLogger("smart_manager.repo.crops")
 
@@ -114,19 +115,30 @@ class CropsRepository:
             "status": status,
         }
 
+        result_item: Optional[dict[str, Any]] = None
         try:
             res = self.client.table(self._table).insert(payload).execute()
             if res.data and len(res.data) > 0:
                 _CROPS_FALLBACK.append(res.data[0])
-                return res.data[0]
+                result_item = res.data[0]
         except Exception as e:
             logger.warning(f"Error creating crop in Supabase: {e}")
 
-        # Fallback in-memory
-        next_id = max([c.get("id", 0) for c in _CROPS_FALLBACK], default=0) + 1
-        item = {"id": next_id, **payload, "created_at": datetime.now(timezone.utc).isoformat()}
-        _CROPS_FALLBACK.append(item)
-        return item
+        if result_item is None:
+            next_id = max([c.get("id", 0) for c in _CROPS_FALLBACK], default=0) + 1
+            result_item = {"id": next_id, **payload, "created_at": datetime.now(timezone.utc).isoformat()}
+            _CROPS_FALLBACK.append(result_item)
+
+        log_db_operation(
+            "crops",
+            "CREATE_CROP",
+            crop_id=result_item.get("id"),
+            name=clean_name,
+            quantity=quantity,
+            pen_id=clean_pen,
+            status=status,
+        )
+        return result_item
 
     def update_quantity(
         self,
@@ -139,17 +151,29 @@ class CropsRepository:
         if not crop:
             raise ValueError(f"Không tìm thấy cây trồng với ID={crop_id}")
 
-        new_qty = int(quantity) if mode == "set" else max(0, int(crop.get("quantity", 0)) + int(quantity))
+        old_qty = int(crop.get("quantity", 0))
+        new_qty = int(quantity) if mode == "set" else max(0, old_qty + int(quantity))
         crop["quantity"] = new_qty
 
+        result_item = crop
         try:
             res = self.client.table(self._table).update({"quantity": new_qty}).eq("id", crop_id).execute()
             if res.data and len(res.data) > 0:
-                return res.data[0]
+                result_item = res.data[0]
         except Exception as e:
             logger.warning(f"Error updating crop quantity in Supabase: {e}")
 
-        return crop
+        log_db_operation(
+            "crops",
+            "UPDATE_QUANTITY",
+            crop_id=crop_id,
+            name=crop.get("name"),
+            pen_id=crop.get("pen_id"),
+            mode=mode,
+            before_qty=old_qty,
+            after_qty=new_qty,
+        )
+        return result_item
 
     def update_status(
         self,
@@ -161,15 +185,26 @@ class CropsRepository:
         if not crop:
             raise ValueError(f"Không tìm thấy cây trồng với ID={crop_id}")
 
+        old_status = crop.get("status")
         crop["status"] = status
+        result_item = crop
         try:
             res = self.client.table(self._table).update({"status": status}).eq("id", crop_id).execute()
             if res.data and len(res.data) > 0:
-                return res.data[0]
+                result_item = res.data[0]
         except Exception as e:
             logger.warning(f"Error updating crop status in Supabase: {e}")
 
-        return crop
+        log_db_operation(
+            "crops",
+            "UPDATE_STATUS",
+            crop_id=crop_id,
+            name=crop.get("name"),
+            pen_id=crop.get("pen_id"),
+            before_status=old_status,
+            after_status=status,
+        )
+        return result_item
 
     def log_growth(
         self,
@@ -189,17 +224,29 @@ class CropsRepository:
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
 
+        result_item: Optional[dict[str, Any]] = None
         try:
             res = self.client.table(self._growth_table).insert(payload).execute()
             if res.data and len(res.data) > 0:
-                return res.data[0]
+                result_item = res.data[0]
         except Exception as e:
             logger.warning(f"Error inserting crop_growth_logs in Supabase: {e}")
 
-        next_id = len(_CROP_GROWTH_FALLBACK) + 1
-        item = {"id": next_id, **payload}
-        _CROP_GROWTH_FALLBACK.append(item)
-        return item
+        if result_item is None:
+            next_id = len(_CROP_GROWTH_FALLBACK) + 1
+            result_item = {"id": next_id, **payload}
+            _CROP_GROWTH_FALLBACK.append(result_item)
+
+        log_db_operation(
+            "crops",
+            "LOG_GROWTH",
+            crop_id=crop_id,
+            name=crop.get("name"),
+            pen_id=crop.get("pen_id"),
+            size=size,
+            note=note,
+        )
+        return result_item
 
     def log_care(
         self,
@@ -219,14 +266,26 @@ class CropsRepository:
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
 
+        result_item: Optional[dict[str, Any]] = None
         try:
             res = self.client.table(self._care_table).insert(payload).execute()
             if res.data and len(res.data) > 0:
-                return res.data[0]
+                result_item = res.data[0]
         except Exception as e:
             logger.warning(f"Error inserting crop_care_logs in Supabase: {e}")
 
-        next_id = len(_CROP_CARE_FALLBACK) + 1
-        item = {"id": next_id, **payload}
-        _CROP_CARE_FALLBACK.append(item)
-        return item
+        if result_item is None:
+            next_id = len(_CROP_CARE_FALLBACK) + 1
+            result_item = {"id": next_id, **payload}
+            _CROP_CARE_FALLBACK.append(result_item)
+
+        log_db_operation(
+            "crops",
+            "LOG_CARE",
+            crop_id=crop_id,
+            name=crop.get("name"),
+            pen_id=crop.get("pen_id"),
+            care_type=care_type,
+            note=note,
+        )
+        return result_item

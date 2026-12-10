@@ -2,6 +2,7 @@ import logging
 from typing import Any, Optional
 from datetime import datetime, timezone
 from app.db.supabase_client import get_supabase_client
+from app.db.db_logger import log_db_operation
 
 logger = logging.getLogger("smart_manager.repo.env_logs")
 
@@ -64,13 +65,25 @@ class EnvLogsRepository:
             "pen_id": str(pen_id).strip(),
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
+        result_item: Optional[dict[str, Any]] = None
         try:
             response = self.client.table(self._table).insert(payload).execute()
             if response.data:
-                return response.data[0]
+                result_item = response.data[0]
         except Exception as e:
             logger.warning(f"Could not insert env log to Supabase: {e}")
 
-        payload["id"] = len(_ENV_LOGS_FALLBACK) + 100
-        _ENV_LOGS_FALLBACK.insert(0, payload)
-        return payload
+        if result_item is None:
+            payload["id"] = len(_ENV_LOGS_FALLBACK) + 100
+            _ENV_LOGS_FALLBACK.insert(0, payload)
+            result_item = payload
+
+        log_db_operation(
+            "env",
+            "INSERT_ENV_LOG",
+            pen_id=payload["pen_id"],
+            temperature=payload["temperature"],
+            humidity=payload["humidity"],
+            smell_level=payload["smell_level"],
+        )
+        return result_item

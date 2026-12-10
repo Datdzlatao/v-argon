@@ -2,6 +2,7 @@ import logging
 from typing import Any, Optional
 from datetime import datetime, timezone
 from app.db.supabase_client import get_supabase_client
+from app.db.db_logger import log_db_operation
 
 logger = logging.getLogger("smart_manager.repo.animals")
 
@@ -144,6 +145,15 @@ class AnimalsRepository:
         except Exception as e:
             logger.warning(f"Error updating animal health on Supabase: {e}")
 
+        log_db_operation(
+            "animals",
+            "UPDATE_HEALTH",
+            animal_id=animal_id.strip(),
+            pen_id=animal.get("pen_id"),
+            status=status,
+            health_type=health_type,
+            note=note,
+        )
         return {"animal": animal, "health_log": health_entry}
 
     def add_animal(
@@ -199,6 +209,16 @@ class AnimalsRepository:
         except Exception as e:
             logger.warning(f"Error logging animal creation to health_logs: {e}")
 
+        log_db_operation(
+            "animals",
+            "ADD_ANIMAL",
+            animal_id=clean_id,
+            species=species.strip(),
+            pen_id=clean_pen,
+            weight=weight,
+            target_weight=target_weight,
+            status=status,
+        )
         return animal_data
 
     def add_animals_batch(
@@ -312,6 +332,14 @@ class AnimalsRepository:
         except Exception as e:
             logger.warning(f"Error transferring animal on Supabase: {e}")
 
+        log_db_operation(
+            "animals",
+            "TRANSFER_PEN",
+            animal_id=clean_animal,
+            old_pen_id=old_pen_id,
+            target_pen_id=clean_target_pen,
+            reason=reason or "Điều chuyển chuồng trại",
+        )
         return {
             "success": True,
             "animal_id": clean_animal,

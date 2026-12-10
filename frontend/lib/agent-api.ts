@@ -81,22 +81,29 @@ export async function sendAgentChat(
   penId?: string,
   userId?: string
 ): Promise<ChatResponse> {
-  const res = await fetch(`${BACKEND_URL}/api/chat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      message,
-      pen_id: penId,
-      user_id: userId || 'guest',
-    }),
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    const res = await fetch(`${BACKEND_URL}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message,
+        pen_id: penId,
+        user_id: userId || 'guest',
+      }),
+      signal: controller.signal,
+    });
 
-  if (!res.ok) {
-    const errorText = await res.text();
-    throw new Error(`Agent API Error (${res.status}): ${errorText}`);
+    if (!res.ok) {
+      const errorText = await res.text();
+      throw new Error(`Agent API Error (${res.status}): ${errorText}`);
+    }
+
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
   }
-
-  return await res.json();
 }
 
 export async function sendAgentChatStream(
@@ -109,6 +116,14 @@ export async function sendAgentChatStream(
     onDone?: (fullReply: string, toolCalls: any[]) => void;
   }
 ): Promise<void> {
+  const controller = new AbortController();
+  let inactivityTimer: ReturnType<typeof setTimeout> | null = null;
+  const resetInactivityTimer = () => {
+    if (inactivityTimer) clearTimeout(inactivityTimer);
+    inactivityTimer = setTimeout(() => controller.abort(), 45000);
+  };
+  resetInactivityTimer();
+
   let res: Response;
   try {
     res = await fetch(`${BACKEND_URL}/api/chat/stream`, {
@@ -119,8 +134,10 @@ export async function sendAgentChatStream(
         pen_id: penId,
         user_id: userId || 'guest',
       }),
+      signal: controller.signal,
     });
   } catch {
+    if (inactivityTimer) clearTimeout(inactivityTimer);
     const fallback = await sendAgentChat(message, penId, userId);
     callbacks.onChunk(fallback.reply || 'Đã thực hiện xong yêu cầu.');
     callbacks.onDone?.(fallback.reply || '', fallback.tool_calls || []);
@@ -128,6 +145,7 @@ export async function sendAgentChatStream(
   }
 
   if (!res.ok || !res.body) {
+    if (inactivityTimer) clearTimeout(inactivityTimer);
     const fallback = await sendAgentChat(message, penId, userId);
     callbacks.onChunk(fallback.reply || 'Đã thực hiện xong yêu cầu.');
     callbacks.onDone?.(fallback.reply || '', fallback.tool_calls || []);
@@ -167,30 +185,35 @@ export async function sendAgentChatStream(
     }
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+  try {
+    while (true) {
+      resetInactivityTimer();
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
 
-    const lines = buffer.split('\n');
-    buffer = lines.pop() || '';
-    for (const line of lines) {
-      processLine(line);
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        processLine(line);
+      }
     }
-  }
 
-  if (buffer.trim()) {
-    processLine(buffer);
-  }
-
-  if (!doneCalled) {
-    if (!fullReply) {
-      const fallback = await sendAgentChat(message, penId, userId);
-      fullReply = fallback.reply || 'Đã thực hiện xong yêu cầu.';
-      finalTools = fallback.tool_calls || [];
-      callbacks.onChunk(fullReply);
+    if (buffer.trim()) {
+      processLine(buffer);
     }
-    callbacks.onDone?.(fullReply, finalTools);
+
+    if (!doneCalled) {
+      if (!fullReply) {
+        const fallback = await sendAgentChat(message, penId, userId);
+        fullReply = fallback.reply || 'Đã thực hiện xong yêu cầu.';
+        finalTools = fallback.tool_calls || [];
+        callbacks.onChunk(fullReply);
+      }
+      callbacks.onDone?.(fullReply, finalTools);
+    }
+  } finally {
+    if (inactivityTimer) clearTimeout(inactivityTimer);
   }
 }
 

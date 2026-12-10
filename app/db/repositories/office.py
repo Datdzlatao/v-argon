@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from app.db.supabase_client import get_supabase_client
+from app.db.db_logger import log_db_operation
 
 logger = logging.getLogger("smart_manager.repo.office")
 
@@ -175,7 +176,9 @@ class OfficeRepository:
             try:
                 res = self.client.table(self._table).insert(row).execute()
                 if res.data and len(res.data) > 0:
-                    return res.data[0]
+                    created = res.data[0]
+                    log_db_operation("office", "CREATE_RECORD", user_id=raw_uid, record_id=created.get("id"), category=row["category"], item=row["item"], quantity_or_amount=row["quantity_or_amount"])
+                    return created
             except Exception as e:
                 logger.warning(f"Supabase office create_record fallback to SQLite: {e}")
 
@@ -206,6 +209,7 @@ class OfficeRepository:
             )
             new_id = cursor.lastrowid
             conn.commit()
+            log_db_operation("office", "CREATE_RECORD", user_id=local_uid, record_id=new_id, category=row["category"], item=row["item"], quantity_or_amount=row["quantity_or_amount"])
             return {"id": new_id, **row, "user_id": local_uid}
 
     def replace_agent_records_for_date(
@@ -311,6 +315,7 @@ class OfficeRepository:
                     .execute()
                 )
                 if res.data and len(res.data) > 0:
+                    log_db_operation("office", "UPDATE_RECORD", record_id=record_id, updates=updates)
                     return res.data[0]
             except Exception as e:
                 logger.warning(f"Supabase office update_record fallback to SQLite: {e}")
@@ -323,13 +328,17 @@ class OfficeRepository:
             conn.commit()
             cursor.execute("SELECT * FROM office WHERE id = ?", (record_id,))
             row = cursor.fetchone()
-            return dict(row) if row else None
+            if row:
+                log_db_operation("office", "UPDATE_RECORD", record_id=record_id, updates=updates)
+                return dict(row)
+            return None
 
     def delete_record(self, record_id: int | str) -> bool:
         """Xóa bản ghi trong bảng `office`."""
         if self._supabase_available:
             try:
                 self.client.table(self._table).delete().eq("id", record_id).execute()
+                log_db_operation("office", "DELETE_RECORD", record_id=record_id)
                 return True
             except Exception as e:
                 logger.warning(f"Supabase office delete_record fallback to SQLite: {e}")
@@ -338,4 +347,7 @@ class OfficeRepository:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM office WHERE id = ?", (record_id,))
             conn.commit()
-            return cursor.rowcount > 0
+            deleted = cursor.rowcount > 0
+            if deleted:
+                log_db_operation("office", "DELETE_RECORD", record_id=record_id)
+            return deleted

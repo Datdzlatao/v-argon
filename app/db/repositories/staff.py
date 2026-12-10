@@ -3,6 +3,7 @@ import re
 from typing import Any, Optional
 from datetime import datetime, timezone, date, timedelta
 from app.db.supabase_client import get_supabase_client
+from app.db.db_logger import log_db_operation
 
 logger = logging.getLogger("smart_manager.repo.staff")
 VN_TZ = timezone(timedelta(hours=7))
@@ -193,6 +194,7 @@ class StaffRepository:
             try:
                 response = self.client.table(self._staff_table).upsert(data).execute()
                 if response.data:
+                    log_db_operation("staff", "CREATE_STAFF", user_id=clean_uid, staff_id=clean_id, name=data["name"], role=data["role"], pen_id=data["pen_id"])
                     return response.data[0]
             except Exception as e:
                 logger.warning(f"Error creating staff in Supabase: {e}. Storing in user-scoped fallback.")
@@ -201,8 +203,10 @@ class StaffRepository:
         for idx, s in enumerate(_STAFF_FALLBACK):
             if s.get("id") == clean_id and s.get("user_id") == clean_uid:
                 _STAFF_FALLBACK[idx] = data
+                log_db_operation("staff", "CREATE_STAFF", user_id=clean_uid, staff_id=clean_id, name=data["name"], role=data["role"], pen_id=data["pen_id"])
                 return data
         _STAFF_FALLBACK.append(data)
+        log_db_operation("staff", "CREATE_STAFF", user_id=clean_uid, staff_id=clean_id, name=data["name"], role=data["role"], pen_id=data["pen_id"])
         return data
 
     def delete_staff(self, staff_id: str, user_id: Optional[str] = None) -> bool:
@@ -222,7 +226,10 @@ class StaffRepository:
             s for s in _STAFF_FALLBACK
             if not (s.get("id") == clean_id and s.get("user_id") == clean_uid)
         ]
-        return len(_STAFF_FALLBACK) < before or _is_valid_uuid(clean_uid)
+        deleted = len(_STAFF_FALLBACK) < before or _is_valid_uuid(clean_uid)
+        if deleted:
+            log_db_operation("staff", "DELETE_STAFF", user_id=clean_uid, staff_id=clean_id)
+        return deleted
 
     def log_attendance(
         self,
@@ -274,6 +281,7 @@ class StaffRepository:
                 response = self.client.table(self._attendance_table).insert(record).execute()
                 if response.data and len(response.data) > 0:
                     logger.info(f"✅ Supabase staff_attendance logged successfully: {record['staff_id']} ({record['staff_name']})")
+                    log_db_operation("staff", "LOG_ATTENDANCE", user_id=clean_uid, staff_id=clean_id, staff_name=staff_name.strip(), pen_id=record["pen_id"], check_type=check_type, status=status)
                     return response.data[0]
             except Exception as e:
                 logger.warning(f"Error logging attendance in Supabase (with pen_id {pen_id}): {e}. Retrying with pen_id=None...")
@@ -283,12 +291,14 @@ class StaffRepository:
                     res_fallback = self.client.table(self._attendance_table).insert(record_fallback).execute()
                     if res_fallback.data and len(res_fallback.data) > 0:
                         logger.info(f"✅ Supabase staff_attendance logged (fallback pen_id=None): {record['staff_id']}")
+                        log_db_operation("staff", "LOG_ATTENDANCE", user_id=clean_uid, staff_id=clean_id, staff_name=staff_name.strip(), pen_id=None, check_type=check_type, status=status)
                         return res_fallback.data[0]
                 except Exception as e2:
                     logger.error(f"❌ Failed to insert staff_attendance to Supabase: {e2}")
 
         record["id"] = len(_ATTENDANCE_FALLBACK) + 1
         _ATTENDANCE_FALLBACK.insert(0, record)
+        log_db_operation("staff", "LOG_ATTENDANCE", user_id=clean_uid, staff_id=clean_id, staff_name=staff_name.strip(), pen_id=record["pen_id"], check_type=check_type, status=status)
         return record
 
     def get_today_attendance(

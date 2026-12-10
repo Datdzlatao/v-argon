@@ -61,8 +61,9 @@ export default function FeedEnvMonitor({
 
   // Kiểm tra ngưỡng cảnh báo an toàn
   const isTempHot = temp >= (isLivestock ? 35 : 40);
-  const isHumHigh = hum >= (isLivestock ? 90 : 95);
-  const isSmellBad = isLivestock ? smell >= 400 : smell <= 30;
+  const isHumHigh = isLivestock ? hum >= 90 : hum > 80;
+  const isSoilDry = !isLivestock && hum < 50;
+  const isSmellBad = smell >= 400;
 
   // Dữ liệu hiển thị biểu đồ
   const defaultLabels = historyLogs.length > 0 
@@ -202,18 +203,24 @@ export default function FeedEnvMonitor({
           className={`p-3.5 rounded-2xl border transition ${
             isHumHigh
               ? 'bg-blue-100 border-blue-400 text-blue-900'
-              : 'bg-gradient-to-br from-blue-50 to-cyan-50/60 border-blue-200 text-slate-800'
+              : isSoilDry
+                ? 'bg-rose-50 border-rose-300 text-rose-900'
+                : 'bg-gradient-to-br from-blue-50 to-cyan-50/60 border-blue-200 text-slate-800'
           }`}
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-slate-700 flex items-center gap-1">
               <Droplets className="w-3.5 h-3.5 text-blue-600" />
-              Độ Ẩm Không Khí
+              {isLivestock ? 'Độ Ẩm Không Khí' : 'Độ Ẩm Đất'}
             </span>
             <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-              isHumHigh ? 'bg-blue-200 text-blue-800' : 'bg-emerald-100 text-emerald-800'
+              isHumHigh
+                ? 'bg-blue-200 text-blue-800'
+                : isSoilDry
+                  ? 'bg-rose-200 text-rose-800'
+                  : 'bg-emerald-100 text-emerald-800'
             }`}>
-              {isHumHigh ? 'Ẩm Ướt Cao' : 'Bình Thường'}
+              {isHumHigh ? 'Ẩm Ướt Cao' : isSoilDry ? 'Đất Khô' : 'Bình Thường'}
             </span>
           </div>
 
@@ -226,7 +233,9 @@ export default function FeedEnvMonitor({
 
           <div className="w-full bg-slate-200 h-1.5 rounded-full mt-3 overflow-hidden">
             <div
-              className={`h-full transition-all duration-500 ${isHumHigh ? 'bg-blue-600' : 'bg-blue-500'}`}
+              className={`h-full transition-all duration-500 ${
+                isHumHigh ? 'bg-blue-600' : isSoilDry ? 'bg-rose-500' : 'bg-blue-500'
+              }`}
               style={{ width: `${Math.min(100, hum)}%` }}
             />
           </div>
@@ -247,12 +256,12 @@ export default function FeedEnvMonitor({
               ) : (
                 <Droplets className="w-3.5 h-3.5 text-emerald-700" />
               )}
-              {isLivestock ? 'Nồng Độ Khí Chuồng' : 'Độ Ẩm Của Đất'}
+              {isLivestock ? 'Nồng Độ Khí Chuồng' : 'Độ Mùi'}
             </span>
             <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
               isSmellBad ? 'bg-rose-200 text-rose-800' : 'bg-emerald-100 text-emerald-800'
             }`}>
-              {isSmellBad ? (isLivestock ? 'Mùi Nồng' : 'Đất Khô') : 'An Toàn'}
+              {isSmellBad ? (isLivestock ? 'Mùi Nồng' : 'Bất Thường') : 'An Toàn'}
             </span>
           </div>
 
@@ -261,14 +270,14 @@ export default function FeedEnvMonitor({
               {smell !== undefined ? smell : '--'}
             </span>
             <span className="text-sm font-semibold text-slate-500">
-              {isLivestock ? 'ppm' : '%'}
+              ppm
             </span>
           </div>
 
           <div className="w-full bg-slate-200 h-1.5 rounded-full mt-3 overflow-hidden">
             <div
               className={`h-full transition-all duration-500 ${isSmellBad ? 'bg-rose-500' : 'bg-emerald-600'}`}
-              style={{ width: `${Math.min(100, isLivestock ? (smell / 600) * 100 : smell)}%` }}
+              style={{ width: `${Math.min(100, (smell / 600) * 100)}%` }}
             />
           </div>
         </div>

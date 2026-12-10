@@ -763,6 +763,62 @@ async def get_chat_history_api(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/api/agent/logs", tags=["AI Agent"])
+async def get_agent_logs_api(
+    lines: int = Query(100, ge=1, le=1000, description="Số dòng log gần nhất"),
+):
+    """Retrieve recent AI Agent & MCP tool activity logs from logs/agent.log."""
+    try:
+        from app.services.agent_logger import AGENT_LOG_FILE, read_recent_agent_logs
+        entries = read_recent_agent_logs(lines=lines)
+        return {
+            "status": "success",
+            "log_file": str(AGENT_LOG_FILE),
+            "count": len(entries),
+            "logs": entries,
+        }
+    except Exception as e:
+        logger.error(f"Error reading agent logs: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/db/logs", tags=["Database Logs"])
+async def list_db_logs_api():
+    """List available per-category database operation log files under logs/db/."""
+    try:
+        from app.db.db_logger import DB_LOG_DIR, list_db_log_categories
+        categories = list_db_log_categories()
+        return {
+            "status": "success",
+            "log_dir": str(DB_LOG_DIR),
+            "categories": categories,
+        }
+    except Exception as e:
+        logger.error(f"Error listing DB log categories: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/db/logs/{category}", tags=["Database Logs"])
+async def get_db_category_logs_api(
+    category: str,
+    lines: int = Query(100, ge=1, le=1000, description="Số dòng log gần nhất"),
+):
+    """Retrieve recent operation logs for a specific database category (e.g. inventory_export, inventory_import, animals, crops, devices...)."""
+    try:
+        from app.db.db_logger import DB_LOG_DIR, read_db_logs
+        entries = read_db_logs(category=category, lines=lines)
+        return {
+            "status": "success",
+            "category": category,
+            "log_file": str(DB_LOG_DIR / f"{category}.log"),
+            "count": len(entries),
+            "logs": entries,
+        }
+    except Exception as e:
+        logger.error(f"Error reading DB logs for '{category}': {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.post("/api/scheduler/trigger-briefing", tags=["Scheduler"])
 async def trigger_briefing():
     """Manually trigger the farm morning briefing job."""

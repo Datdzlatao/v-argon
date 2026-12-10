@@ -1,6 +1,8 @@
 import asyncio
+import functools
 import json
 import logging
+import time
 from contextvars import ContextVar, Token
 from datetime import date
 from typing import Optional
@@ -18,6 +20,7 @@ from app.db.repositories.crops import CropsRepository
 from app.db.repositories.feed_logs import FeedLogsRepository
 from app.db.repositories.staff import StaffRepository
 from app.api.websocket_manager import ws_manager
+from app.services.agent_logger import log_agent_event
 
 logger = logging.getLogger("smart_manager.mcp")
 
@@ -28,6 +31,51 @@ mcp = FastMCP(
     name=settings.MCP_SERVER_NAME,
     instructions="MCP Server cho Hệ Thống Quản Lý Đa Chuồng Trại Nông Nghiệp Thông Minh & IoT Tích Hợp AI Agent.",
 )
+
+_orig_mcp_tool = mcp.tool
+
+
+def _logged_mcp_tool(*dargs, **dkwargs):
+    """Wrap FastMCP tool registration so every tool invocation is recorded in agent logs."""
+    base_decorator = _orig_mcp_tool(*dargs, **dkwargs)
+
+    def _wrapper(func):
+        @functools.wraps(func)
+        def _inner(*args, **kwargs):
+            t0 = time.perf_counter()
+            uid = get_active_user_id()
+            call_args = {"args": args, "kwargs": kwargs} if args else kwargs
+            try:
+                res = func(*args, **kwargs)
+                duration_ms = round((time.perf_counter() - t0) * 1000, 1)
+                log_agent_event(
+                    "MCP_TOOL_CALL",
+                    user_id=uid,
+                    tool=func.__name__,
+                    args=call_args,
+                    duration_ms=duration_ms,
+                    result=res,
+                )
+                return res
+            except Exception as exc:
+                duration_ms = round((time.perf_counter() - t0) * 1000, 1)
+                log_agent_event(
+                    "MCP_TOOL_ERROR",
+                    level="ERROR",
+                    user_id=uid,
+                    tool=func.__name__,
+                    args=call_args,
+                    duration_ms=duration_ms,
+                    error=str(exc),
+                )
+                raise
+
+        return base_decorator(_inner)
+
+    return _wrapper
+
+
+mcp.tool = _logged_mcp_tool
 
 # Initialize Repositories
 env_repo = EnvLogsRepository()
@@ -454,8 +502,24 @@ def manage_pen(
             )
             _notify_websocket_safe("pen_update", {"action": "create", "pen": created})
             return f"✅ Đã tạo mới thành công chuồng [{clean_id}] - '{created.get('name')}' (Loại: {pen_type})."
+        elif action_clean in ["update", "edit"]:
+            allowed, pen_or_err = _check_pen_access(clean_id, uid)
+            if not allowed:
+                return pen_or_err
+            updates = {}
+            if name and name.strip():
+                updates["name"] = name.strip()
+            if pen_type and pen_type.strip():
+                updates["type"] = pen_type.strip()
+            if not updates:
+                return "❌ Vui lòng cung cấp tên hoặc loại chuồng mới để cập nhật."
+            updated = pens_repo.update_pen(clean_id, updates)
+            if not updated:
+                return f"❌ Không tìm thấy chuồng '{clean_id}' để cập nhật."
+            _notify_websocket_safe("pen_update", {"action": "update", "pen": updated})
+            return f"✅ Đã cập nhật chuồng [{clean_id}] - '{updated.get('name')}' (Loại: {updated.get('type')})."
         else:
-            return f"❌ Hành động '{action}' không hỗ trợ. Vui lòng chọn 'create'."
+            return f"❌ Hành động '{action}' không hỗ trợ. Vui lòng chọn 'create' hoặc 'update'."
     except Exception as e:
         return f"❌ Lỗi quản lý chuồng: {str(e)}"
 
@@ -935,15 +999,24 @@ def manage_inventory(
     quantity: float = 0.0,
     unit: str = "kg",
     category: str = "Feed",
+    pen_id: str = "",
+    note: str = "",
 ) -> str:
     """
     Quản lý kho thức ăn, thuốc thú y, phân bón: Thêm mới, nhập kho, xuất kho hoặc điều chỉnh.
     """
     action_clean = action.strip().lower()
     item_clean = name.strip()
+    clean_pen = pen_id.strip() if pen_id else None
 
     try:
         uid = get_active_user_id()
+        if clean_pen:
+            allowed, pen_or_err = _check_pen_access(clean_pen, uid)
+            if not allowed:
+                return pen_or_err
+            clean_pen = pen_or_err
+
         if action_clean in ["create", "add"]:
             created = inventory_repo.create_item(
                 item_name=item_clean,
@@ -958,19 +1031,31 @@ def manage_inventory(
         elif action_clean in ["import", "increase", "add_stock"]:
             if quantity <= 0:
                 return "❌ Số lượng nhập kho phải lớn hơn 0."
-            updated = inventory_repo.adjust_quantity(item_name=item_clean, delta_quantity=abs(quantity), user_id=uid)
+            updated = inventory_repo.adjust_quantity(
+                item_name=item_clean,
+                delta_quantity=abs(quantity),
+                pen_id=clean_pen,
+                note=note or f"Nhập kho qua AI Agent: +{quantity}",
+                user_id=uid,
+            )
             _notify_websocket_safe("inventory_update", {"action": "import", "item": updated})
-            return f"✅ Đã nhập thêm {quantity} {updated.get('unit')} vào kho cho '{item_clean}'. Tồn kho hiện tại: {updated.get('quantity')} {updated.get('unit')}."
+            return f"✅ Đã nhập thêm {quantity} {updated.get('unit')} vào kho cho '{updated.get('name', item_clean)}'. Tồn kho hiện tại: {updated.get('quantity')} {updated.get('unit')}."
 
         elif action_clean in ["export", "decrease", "reduce_stock"]:
             if quantity <= 0:
                 return "❌ Số lượng xuất kho phải lớn hơn 0."
-            updated = inventory_repo.adjust_quantity(item_name=item_clean, delta_quantity=-abs(quantity), user_id=uid)
+            updated = inventory_repo.adjust_quantity(
+                item_name=item_clean,
+                delta_quantity=-abs(quantity),
+                pen_id=clean_pen,
+                note=note or f"Xuất kho qua AI Agent: -{quantity}",
+                user_id=uid,
+            )
             _notify_websocket_safe("inventory_update", {"action": "export", "item": updated})
             warning = ""
             if float(updated.get("quantity", 0)) <= float(updated.get("min_threshold", 5.0)):
                 warning = f" ⚠️ CẢNH BÁO: Mặt hàng này hiện đã chạm/dưới ngưỡng an toàn ({updated.get('quantity')} {updated.get('unit')})!"
-            return f"✅ Đã xuất {quantity} {updated.get('unit')} khỏi kho cho '{item_clean}'. Tồn kho còn lại: {updated.get('quantity')} {updated.get('unit')}.{warning}"
+            return f"✅ Đã xuất {quantity} {updated.get('unit')} khỏi kho cho '{updated.get('name', item_clean)}'. Tồn kho còn lại: {updated.get('quantity')} {updated.get('unit')}.{warning}"
 
         else:
             return f"❌ Hành động '{action}' không hợp lệ. Hãy chọn: 'import', 'export', 'create'."
@@ -1319,6 +1404,149 @@ def search_and_analyze_product_price(
     except Exception as e:
         logger.error(f"Error in search_and_analyze_product_price: {e}")
         return f"❌ Lỗi tìm kiếm và phân tích giá sản phẩm: {str(e)}"
+
+
+@mcp.tool()
+def get_inventory_list(category: str = "") -> str:
+    """
+    Tra cứu toàn bộ danh sách vật tư, thức ăn, thuốc thú y, phân bón trong kho và lịch sử xuất/nhập kho gần đây của user_id hiện tại.
+
+    Args:
+        category: Lọc theo nhóm ('Feed', 'Medicine', 'Fertilizer', ...) hoặc để trống để xem tất cả.
+    """
+    try:
+        uid = get_active_user_id()
+        items = inventory_repo.list_all(user_id=uid)
+        if category and category.strip():
+            cat_lower = category.strip().lower()
+            items = [i for i in items if str(i.get("category") or "").strip().lower() == cat_lower]
+        logs = inventory_repo.list_logs(limit=15, user_id=uid)
+        payload = {
+            "total_items": len(items),
+            "items": [
+                {
+                    "id": i.get("id"),
+                    "name": i.get("name"),
+                    "category": i.get("category"),
+                    "quantity": i.get("quantity"),
+                    "unit": i.get("unit"),
+                    "min_threshold": i.get("min_threshold"),
+                    "location": i.get("location"),
+                }
+                for i in items
+            ],
+            "recent_logs": [
+                {
+                    "item_name": l.get("item_name"),
+                    "action_type": l.get("action_type"),
+                    "amount": l.get("amount"),
+                    "pen_id": l.get("pen_id"),
+                    "note": l.get("note"),
+                    "created_at": l.get("created_at"),
+                }
+                for l in logs
+            ],
+        }
+        return json.dumps(payload, ensure_ascii=False, default=str, indent=2)
+    except Exception as e:
+        logger.error(f"Error in get_inventory_list: {e}")
+        return f"❌ Lỗi tra cứu danh sách kho: {str(e)}"
+
+
+@mcp.tool()
+def get_schedules_and_alerts() -> str:
+    """
+    Tra cứu danh sách lịch trình công việc đang chờ (pending schedules) và cảnh báo hệ thống gần đây trong phạm vi chuồng của user_id hiện tại.
+    """
+    try:
+        uid = get_active_user_id()
+        allowed_ids = _get_authorized_pen_ids(uid)
+        schedules = schedules_repo.get_pending_schedules()
+        alerts = alerts_repo.get_recent_alerts(limit=20)
+        if allowed_ids is not None:
+            schedules = [s for s in schedules if not s.get("pen_id") or str(s.get("pen_id")) in allowed_ids]
+            alerts = [a for a in alerts if not a.get("pen_id") or str(a.get("pen_id")) in allowed_ids]
+        return json.dumps(
+            {
+                "pending_schedules": schedules[:20],
+                "recent_alerts": alerts[:15],
+            },
+            ensure_ascii=False,
+            default=str,
+            indent=2,
+        )
+    except Exception as e:
+        logger.error(f"Error in get_schedules_and_alerts: {e}")
+        return f"❌ Lỗi tra cứu lịch trình & cảnh báo: {str(e)}"
+
+
+@mcp.tool()
+def get_farm_summary() -> str:
+    """
+    Tổng hợp toàn bộ thông tin mới nhất của trang trại thuộc user_id hiện tại: chuồng trại, cảm biến môi trường, thiết bị, vật nuôi, cây trồng, toàn bộ kho vật tư, lịch trình chờ xử lý, cảnh báo và điểm danh nhân sự hôm nay.
+    """
+    try:
+        uid = get_active_user_id()
+        pens = _get_authorized_pens(uid)
+        allowed_ids = {str(p.get("id")) for p in pens if p.get("id")}
+
+        if uid:
+            devices = [d for pid in allowed_ids for d in devices_repo.list_by_pen(pid)]
+            animals = [a for pid in allowed_ids for a in animals_repo.list_by_pen(pid)]
+            crops = [c for c in crops_repo.list_all() if str(c.get("pen_id")) in allowed_ids]
+            schedules = [s for s in schedules_repo.get_pending_schedules() if not s.get("pen_id") or str(s.get("pen_id")) in allowed_ids]
+            alerts = [a for a in alerts_repo.get_recent_alerts(limit=15) if not a.get("pen_id") or str(a.get("pen_id")) in allowed_ids]
+        else:
+            devices = devices_repo.list_all()
+            animals = animals_repo.list_all()
+            crops = crops_repo.list_all()
+            schedules = schedules_repo.get_pending_schedules()
+            alerts = alerts_repo.get_recent_alerts(limit=15)
+
+        inv_items = inventory_repo.list_all(user_id=uid)
+        low_stock = inventory_repo.get_low_stock(user_id=uid)
+        staff_today = staff_repo.get_today_attendance(user_id=uid)
+
+        pen_details = []
+        for p in pens:
+            pid = str(p.get("id"))
+            latest_env = env_repo.get_latest_logs(limit=1, pen_id=pid)
+            pen_details.append({
+                "id": pid,
+                "name": p.get("name"),
+                "type": p.get("type"),
+                "animals_count": len(animals_repo.list_by_pen(pid)),
+                "devices_count": len(devices_repo.list_by_pen(pid)),
+                "latest_env": latest_env[0] if latest_env else None,
+            })
+
+        summary = {
+            "user_id": uid or "global",
+            "overview": {
+                "total_pens": len(pens),
+                "total_devices": len(devices),
+                "devices_active": len([d for d in devices if d.get("is_active")]),
+                "total_animals": len(animals),
+                "total_crops": len(crops),
+                "inventory_items_count": len(inv_items),
+                "low_stock_count": len(low_stock),
+                "pending_schedules_count": len(schedules),
+                "recent_alerts_count": len(alerts),
+                "staff_checked_in_today": len(staff_today),
+            },
+            "pens": pen_details,
+            "animals": animals[:30],
+            "crops": crops[:30],
+            "inventory": inv_items,
+            "low_stock_inventory": low_stock,
+            "pending_schedules": schedules[:15],
+            "recent_alerts": alerts[:10],
+            "staff_today": staff_today[:20],
+        }
+        return json.dumps(summary, ensure_ascii=False, default=str, indent=2)
+    except Exception as e:
+        logger.error(f"Error in get_farm_summary: {e}")
+        return f"❌ Lỗi tổng hợp thông tin trang trại: {str(e)}"
 
 
 if __name__ == "__main__":

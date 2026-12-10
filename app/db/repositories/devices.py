@@ -2,6 +2,7 @@ import logging
 from typing import Any, Optional
 from datetime import datetime, timezone
 from app.db.supabase_client import get_supabase_client
+from app.db.db_logger import log_db_operation
 
 logger = logging.getLogger("smart_manager.repo.devices")
 
@@ -99,7 +100,8 @@ class DevicesRepository:
             label = device_name or device_id or "thiết bị yêu cầu"
             raise ValueError(f"Không tìm thấy thiết bị '{label}'{scope_msg}.")
 
-        final_state = (not bool(target.get("is_active", False))) if toggle else bool(is_active)
+        prev_state = bool(target.get("is_active", False))
+        final_state = (not prev_state) if toggle else bool(is_active)
         target["is_active"] = final_state
         target["updated_at"] = datetime.now(timezone.utc).isoformat()
 
@@ -109,4 +111,14 @@ class DevicesRepository:
         except Exception as e:
             logger.warning(f"Could not update device on Supabase: {e}. Updated in local state.")
 
+        log_db_operation(
+            "devices",
+            "SET_STATE",
+            device_id=target.get("id"),
+            device_name=target.get("name"),
+            pen_id=target.get("pen_id"),
+            before_active=prev_state,
+            after_active=final_state,
+            toggle=toggle,
+        )
         return target

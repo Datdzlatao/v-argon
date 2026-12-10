@@ -94,8 +94,8 @@ export default function FeedAlertPinned({
                 </>
               ) : (
                 <>
-                  Độ ẩm của đất: <strong className="text-red-900 font-bold">{smell ?? '--'}%</strong>{' '}
-                  <span className="text-red-600">(Ngưỡng: trên 30%)</span>
+                  Độ mùi: <strong className="text-red-900 font-bold">{smell ?? '--'} ppm</strong>{' '}
+                  <span className="text-red-600">(Ngưỡng: dưới 400 ppm)</span>
                 </>
               )}
             </div>

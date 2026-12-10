@@ -2,6 +2,7 @@ import logging
 from typing import Any, Optional
 from datetime import date, datetime, timezone
 from app.db.supabase_client import get_supabase_client
+from app.db.db_logger import log_db_operation
 
 logger = logging.getLogger("smart_manager.repo.schedules")
 
@@ -82,16 +83,29 @@ class SchedulesRepository:
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
 
+        result_item: Optional[dict[str, Any]] = None
         try:
             response = self.client.table(self._table).insert(payload).execute()
             if response.data:
-                return response.data[0]
+                result_item = response.data[0]
         except Exception as e:
             logger.debug(f"Could not insert schedule into Supabase ({e}), saving to in-memory store.")
 
-        payload["id"] = len(_SCHEDULES_FALLBACK) + 1
-        _SCHEDULES_FALLBACK.append(payload)
-        return payload
+        if result_item is None:
+            payload["id"] = len(_SCHEDULES_FALLBACK) + 1
+            _SCHEDULES_FALLBACK.append(payload)
+            result_item = payload
+
+        log_db_operation(
+            "schedules",
+            "CREATE_SCHEDULE",
+            schedule_id=result_item.get("id"),
+            task_name=task_name.strip(),
+            target_date=target_date.strip(),
+            pen_id=pen_id,
+            status=status,
+        )
+        return result_item
 
     def update_schedule(
         self,
@@ -144,4 +158,12 @@ class SchedulesRepository:
         except Exception:
             pass
 
+        log_db_operation(
+            "schedules",
+            "UPDATE_SCHEDULE",
+            task_name=task_name,
+            status=status,
+            target_date=target_date,
+            note=note,
+        )
         return target

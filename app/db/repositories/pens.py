@@ -3,6 +3,7 @@ import re
 from typing import Any, Optional
 from datetime import datetime, timezone
 from app.db.supabase_client import get_supabase_client
+from app.db.db_logger import log_db_operation
 
 logger = logging.getLogger("smart_manager.repo.pens")
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -33,6 +34,7 @@ _PEN_WEBCAMS: dict[str, str] = {
     "PEN-B02": "0"
 }
 _PEN_SCALES: dict[str, str] = {}
+_PENS_HAS_SCALE_COLUMN: Optional[bool] = None
 
 
 
@@ -134,6 +136,7 @@ class PensRepository:
         scale: Optional[str] = "large",
     ) -> dict[str, Any]:
         """Create a new pen assigned to a specific user_id."""
+        global _PENS_HAS_SCALE_COLUMN
         clean_id = pen_id.strip()
         clean_scale = (scale or "large").strip()
         _PEN_SCALES[clean_id] = clean_scale
@@ -155,20 +158,23 @@ class PensRepository:
             "id": clean_id,
             "name": name.strip(),
             "type": pen_type.strip(),
-            "scale": clean_scale,
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
+        if _PENS_HAS_SCALE_COLUMN is not False:
+            item["scale"] = clean_scale
         if camera_url:
             item["camera_url"] = camera_url.strip()
         if webcam_url:
             item["webcam_url"] = webcam_url.strip()
-        if user_id:
+        if user_id and _is_valid_uuid(user_id):
             item["user_id"] = str(user_id).strip()
 
         # Thử chèn bản ghi kèm camera_url, webcam_url, scale vào Supabase
         try:
             response = self.client.table(self._table).insert(item).execute()
             if response.data:
+                if "scale" in item:
+                    _PENS_HAS_SCALE_COLUMN = True
                 ret = response.data[0]
                 if not ret.get("scale"):
                     ret["scale"] = clean_scale
@@ -176,9 +182,12 @@ class PensRepository:
                     ret["camera_url"] = camera_url.strip()
                 if webcam_url and not ret.get("webcam_url"):
                     ret["webcam_url"] = webcam_url.strip()
+                log_db_operation("pens", "CREATE_PEN", pen_id=clean_id, name=name.strip(), pen_type=pen_type.strip(), user_id=user_id, scale=clean_scale)
                 return ret
         except Exception as e:
             err_msg = str(e)
+            if "scale" in err_msg and "PGRST204" in err_msg:
+                _PENS_HAS_SCALE_COLUMN = False
             logger.warning(f"Error creating pen in Supabase: {err_msg}. Retrying without optional columns if missing.")
             try:
                 fallback_item = {k: v for k, v in item.items() if k not in ("camera_url", "webcam_url", "scale")}
@@ -190,11 +199,15 @@ class PensRepository:
                         ret["camera_url"] = camera_url.strip()
                     if webcam_url:
                         ret["webcam_url"] = webcam_url.strip()
+                    log_db_operation("pens", "CREATE_PEN", pen_id=clean_id, name=name.strip(), pen_type=pen_type.strip(), user_id=user_id, scale=clean_scale)
                     return ret
             except Exception as e2:
-                logger.warning(f"Retry insert failed: {e2}")
+                logger.error(f"Retry insert pen failed: {e2}")
+                raise RuntimeError(f"Không thể lưu chuồng '{clean_id}' vào Supabase: {e2}") from e2
+            raise RuntimeError(f"Không thể lưu chuồng '{clean_id}' vào Supabase: {err_msg}") from e
 
         _PENS_FALLBACK.append(item)
+        log_db_operation("pens", "CREATE_PEN", pen_id=clean_id, name=name.strip(), pen_type=pen_type.strip(), user_id=user_id, scale=clean_scale)
         return item
 
     def update_pen(self, pen_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -229,6 +242,7 @@ class PensRepository:
                     ret["camera_url"] = camera_url
                 if webcam_url and not ret.get("webcam_url"):
                     ret["webcam_url"] = webcam_url
+                log_db_operation("pens", "UPDATE_PEN", pen_id=clean_id, updates=updates)
                 return ret
         except Exception as e:
             err_msg = str(e)
@@ -240,6 +254,7 @@ class PensRepository:
             except Exception as e2:
                 logger.warning(f"Safe update failed: {e2}")
 
+        log_db_operation("pens", "UPDATE_PEN", pen_id=clean_id, updates=updates)
         return pen
 
     def delete_pen(self, pen_id: str, user_id: Optional[str] = None) -> bool:
@@ -261,4 +276,5 @@ class PensRepository:
         _PEN_SCALES.pop(clean_id, None)
         _PEN_CAMERAS.pop(clean_id, None)
         _PEN_WEBCAMS.pop(clean_id, None)
+        log_db_operation("pens", "DELETE_PEN", pen_id=clean_id, user_id=user_id)
         return True

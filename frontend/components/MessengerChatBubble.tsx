@@ -74,6 +74,7 @@ export default function MessengerChatBubble({
 
   // Load chat history from backend on open or pen/user change
   useEffect(() => {
+    if (!isOpen) return;
     let isMounted = true;
     getChatHistory(userId, penId).then((history) => {
       if (!isMounted) return;
@@ -104,7 +105,7 @@ export default function MessengerChatBubble({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, penId, userId, penName]);
+  }, [isOpen, penId, userId]);
 
   // Sync realtime chat messages from other devices (e.g. Android) via WebSocket
   useEffect(() => {
@@ -323,37 +324,32 @@ export default function MessengerChatBubble({
       setIsLoading(false);
       setHasStreamChunk(false);
       return;
-    } catch (err) {
-      console.warn('Backend AI/RAG stream error, using fallback responder:', err);
-    }
-
-    // Local fallback intelligent response
-    setTimeout(() => {
-      let reply = '';
-      const lower = textToSend.toLowerCase();
-
-      if (lower.includes('nhiệt') || lower.includes('môi trường') || lower.includes('mùi')) {
-        reply = `📡 Thông số hiện tại tại ${penName}: Nhiệt độ: ${temp ?? 29}°C, Độ ẩm: ${hum ?? 70}%, Mùi chuồng: ${smell ?? 180} ppm. Môi trường đang ở ngưỡng ${temp && temp >= 35 ? 'CẢNH BÁO NÓNG' : 'ổn định an toàn'}.`;
-      } else if (lower.includes('quạt') || lower.includes('bật') || lower.includes('tắt')) {
-        reply = `💨 Đã gửi lệnh điều khiển tới khu vực ${penName}. Hệ thống đang tự động kích hoạt quạt thông gió làm mát!`;
-      } else if (lower.includes('heo') || lower.includes('vật nuôi') || lower.includes('bệnh') || lower.includes('ốm')) {
-        reply = `🩺 Theo hồ sơ y tế mới nhất: Phát hiện 1 cá thể cần chú ý (sốt nhẹ). Các cá thể khác ăn uống bình thường và tăng trọng đạt chỉ tiêu.`;
-      } else if (lower.includes('kho') || lower.includes('thức ăn') || lower.includes('cám')) {
-        reply = `📦 Kho thức ăn: Cám Cò còn đủ dùng trong 3 ngày tới. Có 1 mặt hàng chạm ngưỡng tối thiểu, bạn nên lên lịch nhập thêm trước cuối tuần.`;
-      } else {
-        reply = `🌾 Đã ghi nhận yêu cầu: "${textToSend}". Hệ thống đã cập nhật dữ liệu với khu vực ${penName} thành công!`;
-      }
-
-      const agentMsg: ChatMessage = {
-        id: (Date.now() + 1).toString(),
-        sender: 'agent',
-        text: reply,
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      };
-
-      setMessages((prev) => [...prev, agentMsg]);
+    } catch (err: any) {
+      console.warn('Backend AI/RAG stream error:', err);
+      const errMsg = err?.name === 'AbortError'
+        ? '⏱️ Kết nối tới Trợ Lý AI bị quá thời gian chờ (timeout). Vui lòng thử gửi lại câu hỏi.'
+        : `⚠️ Không thể kết nối Trợ Lý AI (${err?.message || 'Lỗi mạng'}). Vui lòng thử lại sau ít giây.`;
+      setMessages((prev) => {
+        const hasStreamMsg = prev.some((m) => m.id === streamMsgId);
+        if (hasStreamMsg) {
+          return prev.map((m) =>
+            m.id === streamMsgId ? { ...m, text: m.text || errMsg, isStreaming: false } : m
+          );
+        }
+        return [
+          ...prev,
+          {
+            id: streamMsgId,
+            sender: 'agent',
+            text: errMsg,
+            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          },
+        ];
+      });
+    } finally {
       setIsLoading(false);
-    }, 800);
+      setHasStreamChunk(false);
+    }
   };
 
   return (

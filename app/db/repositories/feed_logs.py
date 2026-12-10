@@ -2,6 +2,7 @@ import logging
 from typing import Any
 from datetime import datetime, timezone
 from app.db.supabase_client import get_supabase_client
+from app.db.db_logger import log_db_operation
 
 logger = logging.getLogger("smart_manager.repo.feed_logs")
 
@@ -36,12 +37,22 @@ class FeedLogsRepository:
             "amount": float(amount),
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
+        result_item: dict[str, Any] = entry
         try:
             res = self.client.table(self._table).insert(entry).execute()
             if res.data:
-                return res.data[0]
+                result_item = res.data[0]
         except Exception as e:
             logger.warning(f"Error inserting feed log into Supabase: {e}")
 
-        _FEED_LOGS_FALLBACK.append(entry)
-        return entry
+        if result_item is entry:
+            _FEED_LOGS_FALLBACK.append(entry)
+
+        log_db_operation(
+            "feed",
+            "LOG_FEEDING",
+            pen_id=entry["pen_id"],
+            food_name=entry["food_name"],
+            amount=entry["amount"],
+        )
+        return result_item

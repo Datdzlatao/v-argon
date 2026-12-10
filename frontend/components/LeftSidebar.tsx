@@ -179,7 +179,7 @@ export default function LeftSidebar({
         <p className="text-[11px] text-emerald-800/90 leading-relaxed">
           {currentMode === 'livestock'
             ? 'Kiểm tra nhiệt độ, độ ẩm và khí chuồng liên tục mỗi 15 giây theo thời gian thực.'
-            : 'Kiểm tra nhiệt độ, độ ẩm không khí và độ ẩm đất vườn liên tục mỗi 15 giây.'}
+            : 'Kiểm tra nhiệt độ, độ ẩm đất và độ mùi vườn liên tục mỗi 15 giây.'}
         </p>
       </div>
     </aside>

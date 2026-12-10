@@ -4,6 +4,7 @@ import threading
 from typing import Any, Optional
 from datetime import datetime, timezone
 from app.db.supabase_client import get_supabase_client
+from app.db.db_logger import log_db_operation
 
 logger = logging.getLogger("smart_manager.repo.inventory")
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -172,12 +173,48 @@ class InventoryRepository:
             try:
                 response = self.client.table(self._table).insert(payload).execute()
                 if response.data:
-                    return response.data[0]
+                    created = response.data[0]
+                    if float(quantity) > 0:
+                        try:
+                            log_entry: dict[str, Any] = {
+                                "item_name": created.get("name"),
+                                "action_type": "IMPORT",
+                                "amount": float(quantity),
+                                "note": f"Khởi tạo & nhập kho ban đầu ({payload['location']})",
+                            }
+                            if clean_uid and _is_valid_uuid(clean_uid):
+                                log_entry["user_id"] = clean_uid
+                            self.client.table(self._logs_table).insert(log_entry).execute()
+                        except Exception as log_err:
+                            logger.warning(f"Could not insert initial inventory_logs in Supabase: {log_err}")
+                    log_db_operation(
+                        "inventory_import",
+                        "CREATE_ITEM",
+                        user_id=clean_uid,
+                        item_name=created.get("name"),
+                        quantity=created.get("quantity"),
+                        unit=created.get("unit"),
+                        category=created.get("category"),
+                        location=payload["location"],
+                    )
+                    return created
+                raise RuntimeError(f"Supabase không trả về dữ liệu sau khi thêm vật tư '{item_name}'.")
             except Exception as e:
-                logger.warning(f"Could not insert inventory into Supabase: {e}. Storing in fallback.")
+                logger.error(f"Could not insert inventory into Supabase: {e}")
+                raise RuntimeError(f"Không thể thêm vật tư '{item_name}' vào Supabase: {e}") from e
 
         payload["id"] = len(_INVENTORY_FALLBACK) + 1
         _INVENTORY_FALLBACK.append(payload)
+        log_db_operation(
+            "inventory_import",
+            "CREATE_ITEM",
+            user_id=clean_uid,
+            item_name=payload["name"],
+            quantity=payload["quantity"],
+            unit=payload["unit"],
+            category=payload["category"],
+            location=payload["location"],
+        )
         return payload
 
     def adjust_quantity(
@@ -217,11 +254,20 @@ class InventoryRepository:
 
             # Update Supabase when unscoped or valid UUID
             if not clean_uid or _is_valid_uuid(clean_uid):
+                item_id = existing.get("id")
                 try:
-                    item_id = existing.get("id")
-                    self.client.table(self._table).update({"quantity": new_qty}).eq("id", item_id).execute()
+                    update_query = self.client.table(self._table).update({"quantity": new_qty}).eq("id", item_id)
+                    if clean_uid and _is_valid_uuid(clean_uid):
+                        update_query = update_query.eq("user_id", clean_uid)
+                    update_res = update_query.execute()
+                    if not update_res.data:
+                        raise RuntimeError(f"Không cập nhật được tồn kho cho '{existing.get('name')}' (id={item_id}).")
+                except Exception as e:
+                    logger.error(f"Could not update inventory in Supabase: {e}")
+                    raise RuntimeError(f"Không thể cập nhật tồn kho '{existing.get('name')}' trên Supabase: {e}") from e
 
-                    # Record to inventory_logs
+                # Record to inventory_logs (best-effort)
+                try:
                     action_type = "IMPORT" if delta_quantity > 0 else "EXPORT"
                     log_entry: dict[str, Any] = {
                         "item_name": existing.get("name"),
@@ -233,8 +279,8 @@ class InventoryRepository:
                     if clean_uid and _is_valid_uuid(clean_uid):
                         log_entry["user_id"] = clean_uid
                     self.client.table(self._logs_table).insert(log_entry).execute()
-                except Exception as e:
-                    logger.warning(f"Could not update inventory in Supabase: {e}")
+                except Exception as log_err:
+                    logger.warning(f"Could not insert inventory_logs in Supabase: {log_err}")
 
             fallback_log: dict[str, Any] = {
                 "id": len(_INVENTORY_LOGS_FALLBACK) + 1,
@@ -250,6 +296,21 @@ class InventoryRepository:
             _INVENTORY_LOGS_FALLBACK.insert(0, fallback_log)
             if len(_INVENTORY_LOGS_FALLBACK) > 500:
                 del _INVENTORY_LOGS_FALLBACK[500:]
+
+            db_cat = "inventory_import" if delta_quantity > 0 else "inventory_export"
+            db_action = "IMPORT" if delta_quantity > 0 else "EXPORT"
+            log_db_operation(
+                db_cat,
+                db_action,
+                user_id=clean_uid,
+                item_name=existing.get("name"),
+                amount=abs(delta_quantity),
+                before_qty=current_qty,
+                after_qty=new_qty,
+                unit=existing.get("unit"),
+                pen_id=pen_id,
+                note=note or f"adjust_quantity: {delta_quantity}",
+            )
 
             return existing
 

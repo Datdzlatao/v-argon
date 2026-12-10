@@ -2,6 +2,7 @@ import logging
 from typing import Any, Optional
 from datetime import datetime, timezone
 from app.db.supabase_client import get_supabase_client
+from app.db.db_logger import log_db_operation
 
 logger = logging.getLogger("smart_manager.repo.alerts")
 
@@ -53,28 +54,47 @@ class AlertsRepository:
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
 
+        result_item: Optional[dict[str, Any]] = None
         try:
             response = self.client.table(self._table).insert(payload).execute()
             if response.data:
-                return response.data[0]
+                result_item = response.data[0]
         except Exception as e:
             logger.debug(f"Could not insert alert into Supabase ({e}), saving to in-memory store.")
 
-        payload["id"] = len(_ALERTS_FALLBACK) + 1
-        _ALERTS_FALLBACK.append(payload)
-        return payload
+        if result_item is None:
+            payload["id"] = len(_ALERTS_FALLBACK) + 1
+            _ALERTS_FALLBACK.append(payload)
+            result_item = payload
+
+        log_db_operation(
+            "alerts",
+            "CREATE_ALERT",
+            alert_id=result_item.get("id"),
+            alert_type=alert_type.strip(),
+            pen_id=pen_id,
+            message=message.strip(),
+        )
+        return result_item
 
     def mark_as_read(self, alert_id: int) -> dict[str, Any]:
         """Mark an alert as read."""
+        result_item: Optional[dict[str, Any]] = None
         try:
             response = self.client.table(self._table).update({"is_read": True}).eq("id", alert_id).execute()
             if response.data:
-                return response.data[0]
+                result_item = response.data[0]
         except Exception:
             pass
 
-        for a in _ALERTS_FALLBACK:
-            if a.get("id") == alert_id:
-                a["is_read"] = True
-                return a
-        return {"id": alert_id, "is_read": True}
+        if result_item is None:
+            for a in _ALERTS_FALLBACK:
+                if a.get("id") == alert_id:
+                    a["is_read"] = True
+                    result_item = a
+                    break
+        if result_item is None:
+            result_item = {"id": alert_id, "is_read": True}
+
+        log_db_operation("alerts", "MARK_READ", alert_id=alert_id)
+        return result_item
